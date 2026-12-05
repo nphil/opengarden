@@ -14,7 +14,9 @@ Background gathered while preparing OpenGarden: the state of the vendor's servic
 | 2025 H2 | Official statement that AeroGarden remains part of the Scotts Miracle-Gro family, with a new digital home planned. |
 | 2026-11 | Third-party coverage still describes the brand as in business. |
 
-Summary as of 2026-11-22: the brand is active and no cloud shutdown date has been announced. There is no public cloud API. The cloud is a single point of failure: it can change or be discontinued without notice, which is the reason to have a local option.
+Summary as of 2026-12-05: the brand is active and no cloud shutdown date has been announced. There is no public cloud API. The cloud is a single point of failure: it can change or be discontinued without notice, which is the reason to have a local option.
+
+Tests with a Bounty Elite also confirmed that online status in the official app depends directly on link B: temporarily blocking internet access for only the garden while keeping it associated on Wi-Fi causes the official app to report the garden as "not connected", and restoring internet access brings it back online almost immediately.
 
 The current Android app (`com.aerogarden.app`) had about 5K+ downloads and a 3.6 rating on Google Play; the iOS app was listed in 2024-07. Some users reported login problems in late 2025; those reports have not been verified.
 
@@ -66,8 +68,9 @@ A 2023 forum thread notes the router shows a new device when the garden joins, e
 5. The new app never talks to a Bounty Elite on the LAN. The only LAN socket code is the Farm light lift (TCP 8080, `C5` frames) and the SoftAP set-up of older Harvest models.
 6. Light and pump schedules use decimal string encodings in the new API (`HHMMHHMM`, `{on:03}{off:03}`), versus hex in the old API.
 7. The old app's Wi-Fi gardens were controlled only through the cloud; its `C5` socket frames are unused code there.
-8. The garden-to-cloud protocol appears in neither app. It is the main unknown.
-9. No firmware or update endpoint exists in either app for Wi-Fi gardens. Firmware updates are therefore most likely delivered over the garden-to-cloud link.
+8. The legacy app's bundled BLE grow-light firmware image (`assets/AeroGarden_HW-V9.0_SW-V0.02.bin`) uses the same 32-byte header format and `intretech_crc32` checksum algorithm as the Wi-Fi garden's `CA-*.bin` trust files (`CA-KFW-2041-DIGI-G2.bin` and `CA-MFW-2041-DIGI-G2.bin`), enabling local bridge CA packaging without modifying the hardware.
+9. The garden-to-cloud application protocol inside port 8443 TLS appears in neither app and is next to be captured and decoded.
+10. No firmware or update endpoint exists in either app for Wi-Fi gardens. Firmware updates are therefore most likely delivered over the garden-to-cloud link.
 
 ### Traffic observation
 
@@ -76,24 +79,26 @@ Observed on the owner's own network, for a Bounty Elite:
 - The garden resolves `app5.aerogarden.com` and connects to it on **TCP port 8443 using TLS**.
 - It retrieves a **CA certificate over plain HTTP** from the same service.
 - It sends a **heartbeat every 2 seconds** and **reconnects automatically** if the connection drops.
-- The application data inside the TLS connection has not yet been decoded.
+- An HTTPS `GET /` probe to `app5.aerogarden.com:8443` returns an Express HTTP response (`x-powered-by: Express`), consistent with HTTP/WebSocket framing inside TLS.
+- The CA trust file's 32-byte header checksum (`intretech_crc32`) is decoded and verified across both `CA-*.bin` variants and the bundled BLE firmware binary.
+- The application data inside the TLS connection has not yet been decoded and is next to be logged in Phase 1b.
 
 ## Local control approach
 
 The approach is the same pattern other projects use for cloud-connected devices (see the table below):
 
-1. **DNS.** The local DNS server resolves the garden's cloud hostname to a machine on the LAN, for the garden's address only (the phone app uses the same hostname). Nothing is changed on the garden.
-2. **Certificates.** The garden connects over TLS and fetches a CA certificate over HTTP. The local server serves its own CA certificate on port 80 and presents a server certificate signed by that CA on port 8443. Whether the garden accepts this depends on how it validates the chain; that is to be tested.
-3. **Protocol.** Once the garden connects, the local server needs to speak the application protocol. It can be learned by logging the bytes the garden sends and observing how it reacts to what the server returns.
-4. **Local API.** The server exposes state and controls to Home Assistant.
+1. **DNS / per-device forwarding.** A reversible per-device local DNS rule or router forwarding rule directs `app5.aerogarden.com` traffic for the garden's address only (`192.168.1.x`) to the local bridge (the phone app uses the same hostname and keeps talking to the cloud during capture). Nothing is changed on the garden.
+2. **Certificates.** The garden fetches a 32-byte-header-wrapped CA certificate over HTTP on port 80 and then validates port 8443 TLS against that CA. The bridge generates a compatible CA PEM (`<= 1316` bytes, `\r\n` line endings, backdated validity window) and wraps it with the `intretech_crc32` header, then presents a matching server certificate on port 8443.
+3. **Protocol capture and decode.** In Phase 1b, an optional passthrough diagnostic forwarding mode relays the garden's port 8443 connection upstream to `app5.aerogarden.com:8443` while recording bidirectional plaintext frames so normal operations (light, dimming, pump, schedules) can be decoded while the device remains online.
+4. **Standalone local bridge and API.** In Phase 3, passthrough forwarding is replaced with a self-hosted protocol handler exposing local state and controls to Home Assistant with zero external service dependency.
 
-If the garden turns out to validate the connection in a way that cannot be satisfied locally, the fallbacks are the cloud-based path (mirroring the phone app's REST API from a Home Assistant integration; documented in the protocol reference) and, as a last resort, hardware-level options. Hardware work is deliberately out of scope for now.
+If a firmware revision validates additional fields beyond chaining to the fetched CA, those details will be observed during Phase 1b, and the documented cloud REST API remains available as an independent option. Hardware work remains out of scope.
 
 Additional notes:
 
-- Re-pointing DNS is reversible by deleting the rule.
+- Re-pointing DNS or removing the per-device forwarding rule restores normal cloud operation, and keeping the vendor CA PEM re-packaged with `intretech_crc32` at an incremented `versionCode` provides a clean revert path if needed.
 - A firmware update can change the garden's protocol. Once local control works, the owner may prefer to keep the garden's update path unreachable (as the iRobot community recommends), so that updates are installed only when the owner chooses.
-- Plan order from the research: passive observation first, then the local server, then optionally a cloud-API integration as a fallback.
+- Plan order from the research: local CA packaging with passthrough diagnostic logging (Phase 1b), protocol decoding (Phase 2), standalone local bridge (Phase 3), and Home Assistant integration (Phase 4).
 
 ## Techniques from other projects
 

@@ -1,6 +1,6 @@
 # Architecture
 
-OpenGarden has two parts: a **bridge** that the garden connects to instead of the vendor's cloud, and a **Home Assistant integration** that talks to the bridge. Nothing in this repository is implemented yet; this document describes the plan. The protocol details are in [protocol.md](protocol.md).
+OpenGarden has two parts: a **bridge** that the garden connects to instead of the vendor's cloud, and a **Home Assistant integration** that talks to the bridge. Phase 1a bridge scaffolding exists in `bridge/` and the CA-header checksum is solved; this document describes the overall architecture and implementation plan. The protocol details are in [protocol.md](protocol.md).
 
 ## Overview
 
@@ -36,8 +36,9 @@ A small service, intended to run in a container on the same LAN as the garden.
 
 Responsibilities:
 
-- Generate and persist a CA and server certificate for the cloud hostname on first run.
-- Keep the garden's connection alive and log the raw bytes of everything it sends (during the research phase this log is the main output).
+- Generate and persist a CA and server certificate for the cloud hostname on first run (matching the CA PEM size/CRLF constraints and server certificate extensions documented in [protocol.md](protocol.md#certificate-compatibility-and-reversibility-notes)), and wrap the CA certificate in the 32-byte `intretech_crc32` container header.
+- Keep the garden's connection alive and support an optional passthrough diagnostic forwarding mode on port 8443 that relays TLS sessions upstream while recording bidirectional application bytes for protocol analysis.
+- Keep a clean revert path by retaining the ability to serve the vendor CA PEM re-packaged with `intretech_crc32` at an incremented `versionCode`.
 - Maintain the current state of each connected garden, keyed by MAC address.
 - Translate local API commands into messages for the garden.
 - Provide the state in the same shape as the vendor's phone-app API (`GET v1/devices`, `PUT v1/devices/{mac}`, with the decimal string encodings) so that code can be shared with a cloud-based integration if that fallback is ever needed. An optional compatibility mode could also serve the old form-encoded API for the existing community integrations.
@@ -90,27 +91,29 @@ Some entities depend on open questions in the protocol reference (for example th
 | Phase | Goal | Status |
 |---|---|---|
 | 0. Research | Document the phone-app API, state model, encodings and LAN frames; survey prior work | Done (see docs) |
-| 1. Capture | Stand up a listener on port 80 and 8443 with a local CA, point the garden at it through DNS, and log everything the garden sends. Establish whether the garden accepts the local certificate chain | Done — see result below |
-| 2. Decode | Work out framing, authentication and the message set of the garden-to-cloud protocol from the logs | Blocked on the phase-1 result |
-| 3. Bridge | Implement the server: connection handling, state model, local API, persistence | |
-| 4. Home Assistant | Custom integration with the entity set above; HACS packaging | |
-| 5. Hardening | Documentation, container image, tests against recorded traffic, handling of multiple gardens and of firmware updates | |
+| 1a. Initial capture | Stand up a listener on port 80 and 8443 with a local CA, point the garden at it through DNS, and test CA acceptance and transport behaviour | Done — HTTP exchange and TLS enforcement verified; 32-byte header checksum (`intretech_crc32`) subsequently decoded |
+| 1b. Passthrough logging | Update `bridge/certs.py` and `bridge/server.py` with dynamic `intretech_crc32` header generation, compatible certificates, and optional passthrough diagnostic forwarding to `app5.aerogarden.com:8443` while recording bidirectional plaintext traffic under a temporary per-device rule | Ready to implement |
+| 2. Decode | Work out framing, authentication, state reports, and commands of the garden-to-cloud protocol from the Phase 1b logs | Next after Phase 1b |
+| 3. Standalone bridge | Replace passthrough forwarding with a local protocol handler, state model, local API, and persistence so the garden operates with zero external service dependency | Planned |
+| 4. Home Assistant | Custom integration (`custom_components/opengarden/`) with the entity set above; HACS packaging | Planned |
+| 5. Hardening | Documentation, container image, tests against recorded traffic, handling of multiple gardens and of firmware updates | Planned |
 
-**Phase 1 result.** The bridge stood up and the garden reached it: it fetched the
-CA over HTTP, and it accepted the original vendor CA bytes served back verbatim.
-It **rejected a replacement CA**, so it never opened the TLS connection, and no
-application bytes were captured. The cause is a 32-byte header on the CA file with
-two computed fields that could not be reproduced — the full finding is in
-[protocol.md](protocol.md#ca-trust-file-format-and-phase-1-bridge-results). Phase 2
-(decode) cannot start until that header algorithm is known. The garden's firmware,
-which contains it, is delivered only inside the TLS connection and so cannot be
-pulled over the network.
+**Phase 1a result and unblocking.** In Phase 1a, the garden reached the bridge,
+fetched the CA over HTTP, accepted the original vendor CA bytes served back
+verbatim, and rejected a replacement CA lacking valid computed header fields.
+By cross-checking `CA-KFW-2041-DIGI-G2.bin`, `CA-MFW-2041-DIGI-G2.bin`, and the
+bundled BLE grow-light firmware image `assets/AeroGarden_HW-V9.0_SW-V0.02.bin`
+from the legacy app, both computed header fields were identified as a
+bit-by-bit right-shifting (LSB-first) CRC-32 with `init = 0`, `xorout = 0`, and
+polynomial `0x04C11DB7` (`intretech_crc32` — full details and verification in
+[protocol.md](protocol.md#the-header-checksum-algorithm-intretech_crc32)).
 
-Fallbacks, given the phase-1 result:
+**Updated next steps:**
 
-1. A Home Assistant integration that calls the vendor's phone-app REST API (fully documented in [protocol.md](protocol.md)). This depends on the vendor's service staying available but needs no changes to the garden. **This is currently the only working control path.**
-2. Recovering the CA-file header algorithm so the local bridge can proceed — e.g. a flash/debug read of the controller board (opening the base; the Marvell part may use read-protected internal flash), a published server-side tool, or more `CA-*.bin` samples that constrain the algorithm.
-3. The garden's LAN port 8080 was checked on a Bounty Elite: it accepts a TCP connection but returns nothing to `C5` frames or a plain read, so it is not a usable local interface here.
+1. **Phase 1b (local CA + passthrough diagnostic logging):** Update `bridge/certs.py` (CRLF CA PEM `<= 1316` bytes, backdated validity window `2015-01-01`..`2038-01-15`, `BasicConstraints`, `KeyUsage`, `ExtendedKeyUsage`, `SubjectKeyIdentifier`, `AuthorityKeyIdentifier`) and `bridge/server.py` (dynamic `intretech_crc32` header wrapping, vendor-CA revert helper, and optional passthrough forwarding to `app5.aerogarden.com:8443` that logs bidirectional plaintext traffic). Enable a temporary, reversible per-device local DNS or router forwarding rule for the garden (`192.168.1.x`) while the phone app continues using the real service, then exercise normal operations (connect, heartbeat, light toggle/dimming, pump control, schedule changes).
+2. **Phase 2 & 3 (decode + standalone local bridge):** Document the captured application protocol in `docs/protocol.md` and replace passthrough forwarding with a fully local handler so the garden runs with no internet or cloud dependency.
+3. **Phase 4 (Home Assistant integration):** Connect `custom_components/opengarden/` to the local bridge API (with the documented cloud REST API in [protocol.md](protocol.md) remaining available as an independent option).
+4. **LAN port 8080 note:** Port 8080 was checked on a Bounty Elite: it accepts a TCP connection but returns nothing to `C5` frames or a plain read, so it is not a usable local interface for this model.
 
 ## Safety principles
 

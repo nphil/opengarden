@@ -15,9 +15,9 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) are controlled today only 
 | LAN TCP port 8080 frame format | Documented (two commands known) |
 | Wi-Fi provisioning (SoftAP) | Documented for older models |
 | Garden-to-cloud connection (TLS, port 8443, 2 s heartbeat) | Connection behaviour observed; the application protocol inside it is **not yet decoded** |
-| CA trust file over HTTP | Format decoded: 32-byte header + PEM. **Blocker:** two computed header fields (bytes 4-7 and 16-19) are not reproduced, so a local bridge's CA is rejected. See [docs/protocol.md](docs/protocol.md#ca-trust-file-format-and-phase-1-bridge-results) |
-| Local bridge server | Phase 1 built and tested; stalls on the CA-file blocker above — see [docs/architecture.md](docs/architecture.md#development-phases) |
-| Home Assistant integration | Planned. The cloud REST API is the only working control path until the CA blocker is solved |
+| CA trust file over HTTP | Format and checksum decoded: 32-byte header (`intretech_crc32`) + PEM. Ready to package a local CA; see [docs/protocol.md](docs/protocol.md#ca-trust-file-format-and-phase-1-results) |
+| Local bridge server | Phase 1a captured HTTP behavior; Phase 1b planned next (dynamic CA header + passthrough diagnostic logging on port 8443) — see [docs/architecture.md](docs/architecture.md#development-phases) |
+| Home Assistant integration | Planned. Local bridge path is unblocked for protocol capture; the documented cloud REST API remains an independent option |
 
 ## Supported hardware
 
@@ -36,7 +36,7 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) are controlled today only 
 3. **Local server.** The bridge accepts the garden's connection, keeps it alive, and exposes the garden's state and controls on a local API.
 4. **Home Assistant.** A custom integration reads state and sends commands through the bridge. No account or internet access is required.
 
-The one missing piece is the application-level protocol the garden speaks inside the TLS connection. See [docs/protocol.md](docs/protocol.md#garden-to-cloud-connection) and the open questions at the end of that document.
+The remaining step before full local control is documenting the application-level protocol the garden speaks inside the TLS connection (Phase 1b/2). See [docs/protocol.md](docs/protocol.md#garden-to-cloud-connection) and the open questions at the end of that document.
 
 ## Documentation
 

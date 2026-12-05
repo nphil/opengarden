@@ -28,7 +28,7 @@ There are two separate communication links, and the apps only show the first:
 | Link | Description | Status |
 |---|---|---|
 | A | Phone app to cloud (REST `v1/*` plus a Firebase listener for live state) | Documented in sections 1-3 |
-| B | Garden to cloud (what the garden itself sends and receives) | Connection behaviour known, application protocol **not decoded** (section 4) |
+| B | Garden to cloud (what the garden itself sends and receives) | Connection behaviour and CA trust packaging decoded; application protocol next to be logged and decoded (section 4) |
 
 ---
 
@@ -280,21 +280,26 @@ What this means for a local server:
 
 **The application protocol inside the TLS connection is not yet decoded.** Neither official app contains it: the apps only use the REST API (link A). Unknown: message framing, authentication, message set, how state is reported, how commands are delivered, and the firmware update flow.
 
+Additional observations on link B and port 8443 **[OBS]**:
+
+- **Live port 8443 server banner:** An HTTPS `GET /` request to `app5.aerogarden.com:8443` returns an Express HTTP response (`x-powered-by: Express`), consistent with the `websocketHost`/`websocketPort` fields in `GetCA` indicating HTTP/WebSocket framing inside TLS.
+- **Offline connectivity dependency:** Temporarily blocking internet access for only the garden while keeping it associated on Wi-Fi causes the official phone app to report the garden as "not connected". Restoring internet access brings the garden back online in the app almost immediately, confirming that online status in the official app depends on the garden maintaining link B to the cloud service.
+
 Historical clue: a community write-up of an older Bounty garden reported an unencrypted HTTP request to `app1.aerogarden.com` followed by a websocket carrying commands to the device, with encoded replies. The current behaviour (TLS on 8443) differs, but the message layer may be related. **[INF]**
 
 ---
-## CA trust file format and Phase 1 bridge results
+## CA trust file format and Phase 1 results
 
-**[OBS]** A bridge was stood up on the owner's LAN: a local DNS record pointed
+**[OBS]** During Phase 1a, a local bridge was stood up on the owner's LAN: a local DNS record pointed
 `app5.aerogarden.com` at it, it answered the CA request on port 80, and it
 accepted TLS on port 8443 with a self-signed CA and a matching server
-certificate. The garden reached the bridge and fetched the CA, but **rejected a
-replacement CA** and never progressed to the TLS connection. When the bridge
-served the original vendor CA bytes back verbatim, the garden accepted them —
-so the DNS, the HTTP exchange, and the response shape are all correct, and the
-sole blocker is the format of the CA file itself.
+certificate. The garden reached the bridge and fetched the CA, accepted the
+original vendor CA bytes served back verbatim, and rejected a replacement CA
+whose header fields were copied without recomputation. That confirmed the DNS
+setup, the HTTP exchange, and the response shape were all correct, leaving only
+the 32-byte container header checksum to be resolved.
 
-### The CA file has a 32-byte header
+### The CA file uses a shared 32-byte container header
 
 `GET /api/Admin/GetCA?aioGuid=<MAC>&fwModule=kfw` returns the JSON described
 above, pointing at `GET /api/Admin/GetFile?fileName=CA-KFW-2041-DIGI-G2.bin`.
@@ -304,48 +309,93 @@ PEM certificate (DigiCert Global Root G2):
 | Offset | Bytes (kfw sample) | Meaning |
 |---|---|---|
 | 0-3   | `24 05 00 00` | u32 little-endian = 1316, the PEM payload length |
-| 4-7   | `fe ca 58 03` | computed field A (see below) |
+| 4-7   | `fe ca 58 03` | Field A: `intretech_crc32(body)` (`0x0358cafe`) |
 | 8-11  | `4b 46 57 00` | ASCII `KFW\0`, the module name (matches `fwModule=`) |
 | 12-15 | `32 30 34 31` | ASCII `2041`, the version (matches `versionName` `CA-V2041`) |
-| 16-19 | `8e 5d 98 00` | computed field B (see below) |
+| 16-19 | `8e 5d 98 00` | Field B: `intretech_crc32(hdr[0:16])` (`0x00985d8e`) |
 | 20-31 | `00 …`        | zero padding |
 
 Total file size is 1348 bytes (32 + 1316), matching `pkgSize` in the JSON.
 
-### The two computed fields block CA replacement
+Comparing `CA-KFW-2041-DIGI-G2.bin`, `CA-MFW-2041-DIGI-G2.bin`, and the bundled
+BLE grow-light firmware image `assets/AeroGarden_HW-V9.0_SW-V0.02.bin` from the
+legacy Android app (`com.intretech.bounty` 1.6.16; 49,056 bytes = 32 + 49,024 /
+`0xBF80`) shows all three Intretech binaries share the same 32-byte header
+convention:
 
-Requesting the same endpoint with a different `fwModule` gives a second sample
-that wraps the identical PEM:
+- `[0:4]` `u32 LE`: body length in bytes
+- `[4:8]` `u32 LE`: Field A = `intretech_crc32(body)`
+- `[8:16]` (CA files: `KFW\0` + `2041` or `MFW\0` + `2041`) or `[8:24]` (BLE firmware: `HW-V9.00SW-V0.02`): ASCII metadata
+- `[16:20]` (CA files) or `[24:28]` (BLE firmware) `u32 LE`: Field B = `intretech_crc32(header_bytes_preceding_field_B)` (`hdr[0:16]` for CA files; `hdr[0:24]` for BLE firmware)
+- Remaining bytes through offset 31: zero padding
 
-| Module | Byte 8 | Field A (4-7) | Field B (16-19) |
-|---|---|---|---|
-| `kfw` | `4b` (`K`) | `fe ca 58 03` | `8e 5d 98 00` |
-| `mfw` | `4d` (`M`) | `fe ca 58 03` | `e4 4e da 04` |
+### The header checksum algorithm (`intretech_crc32`)
 
-From the two samples:
+Both Field A and Field B use a bit-by-bit right-shifting (LSB-first) CRC-32
+with `init = 0`, `xorout = 0`, and the **unreflected** IEEE 802.3 polynomial
+`0x04C11DB7` (rather than the standard reflected polynomial `0xEDB88320`):
 
-- **Field A (bytes 4-7)** is unchanged when only the module name changes, so it
-  depends on the PEM payload only.
-- **Field B (bytes 16-19)** changes with the module name, so it depends on the
-  header fields (at least the module name), and presumably the PEM as well.
+```python
+def intretech_crc32(data: bytes) -> int:
+    crc = 0
+    for b in data:
+        crc ^= b
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0x04C11DB7
+            else:
+                crc >>= 1
+    return crc
+```
 
-When a bridge serves its own CA with these two fields copied verbatim from the
-vendor file (correct module, version, and size), the garden still rejects it —
-confirming both fields are content-dependent and must be recomputed for a new
-certificate.
+Because `0x04C11DB7` has its highest set bit at bit 26 and the loop only shifts
+right, bits 27-31 of every computed value are always zero (`< 0x08000000`),
+which explains why standard CRC-32 sweeps missed it.
 
-Field A and Field B were tested against a wide set of algorithms over the PEM,
-the DER, the base64 body, and header+payload combinations: CRC-32 (standard and
-the Marvell no-preset/no-final-invert variant, plus several polynomial and
-reflection variants), CRC-16 (CCITT, IBM, MODBUS, XMODEM, DNP, MAXIM, USB),
-CRC-24 (OpenPGP), Adler-32, Fletcher-16/32, negated byte sums, XOR,
-DJB2/SDBM/FNV-1a/Jenkins/Murmur mixing, and MD5/SHA-1/SHA-256 truncations.
-**None matched.** The algorithm is not yet identified.
+Verified across all five header checksums in the three binaries:
+
+| File | Field | Input slice | Expected (u32 LE) | `intretech_crc32` |
+|---|---|---|---|---|
+| `CA-KFW-2041-DIGI-G2.bin` | Field A (`[4:8]`) | 1,316-byte PEM body | `0x0358cafe` (`fe ca 58 03`) | `0x0358cafe` (exact) |
+| `CA-KFW-2041-DIGI-G2.bin` | Field B (`[16:20]`) | `hdr[0:16]` (`KFW\0` + `2041`) | `0x00985d8e` (`8e 5d 98 00`) | `0x00985d8e` (exact) |
+| `CA-MFW-2041-DIGI-G2.bin` | Field B (`[16:20]`) | `hdr[0:16]` (`MFW\0` + `2041`) | `0x04da4ee4` (`e4 4e da 04`) | `0x04da4ee4` (exact) |
+| `AeroGarden_HW-V9.0_SW-V0.02.bin` | Field A (`[4:8]`) | 49,024-byte 8051 binary | `0x037e0221` (`21 02 7e 03`) | `0x037e0221` (exact) |
+| `AeroGarden_HW-V9.0_SW-V0.02.bin` | Field B (`[24:28]`) | `hdr[0:24]` (`HW-V9.00SW-V0.02`) | `0x034f78fb` (`fb 78 4f 03`) | `0x034f78fb` (exact) |
 
 The two official apps do **not** compute this header. Static analysis of the
 legacy app's grow-light updater shows it reads the 32-byte header and forwards
 it unchanged, and uses one-byte sums only for its own Bluetooth framing. The
-header is produced server-side and verified by the garden firmware. **[APP]**
+header is produced server-side and verified by the device firmware. **[APP]**
+
+### Certificate compatibility and reversibility notes
+
+Inspection of the vendor `CA-KFW-2041-DIGI-G2.bin` PEM payload and the live
+`app5.aerogarden.com:8443` server certificate shows the following properties to
+match when generating local certificates for the bridge:
+
+- **CA PEM (`CA-KFW-2041-DIGI-G2.bin`):** 1,316 bytes, CRLF (`\r\n`) line
+  endings, RSA-2048, SHA-256, validity `2013-08-01` to `2038-01-15`,
+  `BasicConstraints(ca=True, path_length=None)`, `KeyUsage(digital_signature,
+  key_cert_sign, crl_sign)`, and `SubjectKeyIdentifier`. Local CA PEMs should
+  stay at or under 1,316 bytes, preserve `\r\n` line endings, and use a
+  backdated `not_valid_before` (for example `2015-01-01` to `2038-01-15`) so an
+  unsynced device real-time clock will not reject the certificate.
+- **Server certificate (`app5.aerogarden.com:8443`):** RSA-2048, SHA-256,
+  `CN=*.aerogarden.com`, `SAN=*.aerogarden.com`, `BasicConstraints(ca=False)`,
+  `KeyUsage(digital_signature, key_encipherment)` (required for RSA key
+  exchange), `ExtendedKeyUsage(serverAuth, clientAuth)`,
+  `SubjectKeyIdentifier`, and `AuthorityKeyIdentifier`. Local server
+  certificates should carry `CN=app5.aerogarden.com`, SAN entries for
+  `app5.aerogarden.com` and `*.aerogarden.com`, `BasicConstraints(ca=False)`,
+  `KeyUsage(digital_signature=True, key_encipherment=True)`,
+  `ExtendedKeyUsage(serverAuth)`, `SubjectKeyIdentifier`,
+  `AuthorityKeyIdentifier`, and a backdated `not_valid_before`.
+- **Reversibility (`versionCode`):** Production `GetCA` returns
+  `versionCode: 300000` (`CA-V2041`). If a local bridge serves a higher
+  `versionCode` (such as `300001`) and the device compares `versionCode`
+  monotonically, keeping a copy of the vendor DigiCert Global Root G2 PEM
+  re-packaged with `intretech_crc32` at an incremented `versionCode` ensures a
+  clean revert path back to the vendor CA.
 
 ### Firmware is delivered inside the TLS connection
 
@@ -354,32 +404,32 @@ over the TLS link (port 8443), not over the plain-HTTP GetFile endpoint. On an
 up-to-date unit it reports "up to date" and downloads nothing, so the firmware
 image cannot be captured from the network this way. The GetCA/GetFile endpoints
 over plain HTTP serve only CA files (`deviceTypeValue` `CA`); only `fwModule`
-values `kfw` and `mfw` return data. Recovering the header algorithm from the
-firmware therefore requires reading the device flash directly — which means
-opening the base, and the Marvell part may store code in internal,
-read-protected flash. **[OBS]**
+values `kfw` and `mfw` return data. **[OBS]**
 
 ### The connection is TLS regardless of the port (no downgrade)
 
-The `GetCA` response (plain HTTP, fully attacker-controlled) dictates
+The `GetCA` response (plain HTTP, configured by the local server) dictates
 `websocketHost` and `websocketPort`. A test served the garden the accepted
 vendor CA and set `websocketPort` to a plain, non-TLS port with a byte logger.
 The garden **obeyed the redirect** — it connected to the named port — but it
 still opened a **TLS ClientHello** there (`16 03 01 …`, offering the RSA
 key-exchange ciphers seen in the original capture). So the garden chooses TLS
 from firmware, not from the port number; pointing it at a plain port does not
-downgrade it. We control where the garden connects, but not whether it uses
-TLS, so the server-certificate requirement (and the CA-file blocker above)
-stands. **[OBS]**
+downgrade it. The `GetCA` response specifies where the garden connects, and now—with
+`intretech_crc32` solved—the bridge can package its own CA certificate for the
+port 8443 TLS handshake. **[OBS]**
 
 ### Next step for a local bridge
 
-The one remaining blocker to a local cloud replacement is the CA-file header
-algorithm (fields A and B). Candidate ways to recover it: a flash/debug read of
-the garden's controller board, a leaked or published server-side tool, or more
-`CA-*.bin` samples that constrain the algorithm. Until then, the local bridge
-cannot complete the TLS handshake, and the documented cloud REST API (link A) is
-the only working control path.
+With the 32-byte CA header checksum decoded, the next step is Phase 1b: update
+the local bridge to compute `intretech_crc32` dynamically for its generated CA
+and add a passthrough diagnostic forwarding mode on port 8443 that terminates
+TLS locally and relays traffic to `app5.aerogarden.com:8443` while logging
+bidirectional plaintext bytes. Under a temporary per-device local DNS or router
+forwarding rule, the garden can remain online in the official app during a brief
+session while its connect, heartbeat, state report, and control frames are
+recorded for Phase 2 decoding. Once decoded, the bridge can run purely locally
+with no external service dependency.
 
 ### Observed unit
 
@@ -522,33 +572,29 @@ An existing Home Assistant integration for the Stem grow light already uses this
 
 ## Open questions
 
-In priority order. The top blocker is now item 1.
+In priority order. The top open item is now item 1.
 
-1. **CA-file header algorithm (the main blocker).** How fields A (bytes 4-7) and
-   B (bytes 16-19) of the 32-byte CA-file header are computed. Without this a
-   bridge cannot present a CA the garden trusts, so the TLS connection never
-   starts. See [CA trust file format](#ca-trust-file-format-and-phase-1-bridge-results).
-2. **Garden-to-cloud application protocol**: framing, authentication, message
-   set, state reports, command delivery, firmware update flow. Blocked on item 1,
-   since the bytes only become visible once the garden accepts the bridge's CA
-   and completes the TLS handshake.
-3. Whether the garden pins or otherwise further validates the server certificate
-   beyond chaining to the fetched CA (host name, key, etc.). Partly answered: the
-   garden accepts a self-signed CA served in the vendor file's exact wrapper, so
-   the CA is not pinned; the open part is what else it checks once the CA passes.
-4. Port 8080 on a Bounty Elite accepts a TCP connection but returns nothing to
+1. **Garden-to-cloud application protocol**: framing, authentication, message
+   set, state reports, command delivery, firmware update flow. Ready for live
+   capture in Phase 1b now that the CA-file header algorithm (`intretech_crc32`)
+   is resolved.
+2. Whether the garden validates anything about the server certificate beyond
+   chaining to the fetched CA (host name, SAN, key usage, validity window, or
+   extended key usage). Live verification with a hardened bridge cert is part
+   of Phase 1b.
+3. Port 8080 on a Bounty Elite accepts a TCP connection but returns nothing to
    `C5` frames or a plain read (see [LAN TCP port 8080](#lan-tcp-port-8080)).
    Whether it exposes any other local interface, and what Farm `C5` command ids
    exist beyond `0x003D`, is still open.
-5. Meaning of the first pair of `light.cycle` (see [Light cycle](#light-cycle)); confirm against a live reading from a garden with a known schedule.
-6. Units of `dimming`, `sunrise`, `sunset` (0-100 and minutes are assumed).
-7. `light.status` versus `light.temporaryStatus`.
-8. `alarm.cycle` format and `alarm.status` versus `alarm.enabled`.
-9. `nutrition.cycle`, `nutrition.reminder` (days left?) and `reminderFlag`.
-10. Body of `PUT v1/devices/{id}/environment`.
-11. Whether a Bounty Elite produces one state entry or one per side, and what `side` is for it.
-12. Exact error text for a wrong model (400) and for an offline garden on claim.
-13. Firestore device document id and any extra fields.
-14. Whether the legacy `/api/*` surface still answers on `app1` and `app3`.
-15. What `network.serverIpAddress` contains.
-16. Which Wi-Fi chip family each unit uses.
+4. Meaning of the first pair of `light.cycle` (see [Light cycle](#light-cycle)); confirm against a live reading from a garden with a known schedule.
+5. Units of `dimming`, `sunrise`, `sunset` (0-100 and minutes are assumed).
+6. `light.status` versus `light.temporaryStatus`.
+7. `alarm.cycle` format and `alarm.status` versus `alarm.enabled`.
+8. `nutrition.cycle`, `nutrition.reminder` (days left?) and `reminderFlag`.
+9. Body of `PUT v1/devices/{id}/environment`.
+10. Whether a Bounty Elite produces one state entry or one per side, and what `side` is for it.
+11. Exact error text for a wrong model (400) and for an offline garden on claim.
+12. Firestore device document id and any extra fields.
+13. Whether the legacy `/api/*` surface still answers on `app1` and `app3`.
+14. What `network.serverIpAddress` contains.
+15. Which Wi-Fi chip family each unit uses.
