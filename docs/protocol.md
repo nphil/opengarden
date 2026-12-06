@@ -6,6 +6,7 @@ Evidence labels used below:
 
 - **[APP]** found by static analysis of the official Android app (new app 2.1.4 or old app 1.6.16)
 - **[OBS]** observed on the owner's own network
+- **[FW]** verified by static analysis of `AeroGarden_KFW-V0.47.bin` (MT7682 Wi-Fi firmware)
 - **[INF]** inference, not proven
 
 All MAC addresses in this document are placeholders (`AA:BB:CC:DD:EE:FF`) and LAN addresses are generic (`192.168.1.x`). The one real fixed address is `192.168.10.1`, the garden's own SoftAP address during Wi-Fi provisioning.
@@ -390,12 +391,15 @@ match when generating local certificates for the bridge:
   `KeyUsage(digital_signature=True, key_encipherment=True)`,
   `ExtendedKeyUsage(serverAuth)`, `SubjectKeyIdentifier`,
   `AuthorityKeyIdentifier`, and a backdated `not_valid_before`.
-- **Reversibility (`versionCode`):** Production `GetCA` returns
-  `versionCode: 300000` (`CA-V2041`). If a local bridge serves a higher
-  `versionCode` (such as `300001`) and the device compares `versionCode`
-  monotonically, keeping a copy of the vendor DigiCert Global Root G2 PEM
-  re-packaged with `intretech_crc32` at an incremented `versionCode` ensures a
-  clean revert path back to the vendor CA.
+- **Reversibility & volatile RAM storage (`versionCode`):** Production `GetCA` returns
+  `versionCode: 300000` (`CA-V2041`). Static analysis of `AeroGarden_KFW-V0.47.bin`
+  (`FUN_08045aa8` / `FUN_08045f80`) confirms the downloaded CA certificate and
+  parsed `GetCA` metadata (`websocketHost`, `websocketPort`, `versionCode`) are
+  stored **only in volatile BSS RAM**, fetched once per boot, and never written to
+  NVDM or flash. Removing the local DNS rule and power-cycling the garden
+  immediately restores factory DigiCert G2 trust; keeping a copy of DigiCert Global
+  Root G2 re-packaged at a higher `versionCode` also enables an instant in-memory
+  revert without unplugging if the session already ran `GetCA`. **[OBS][FW]**
 
 ### Firmware is delivered inside the TLS connection
 
@@ -427,9 +431,23 @@ Once the port `8443` `TLSv1.2` handshake succeeds (`AES128-SHA`), the garden upg
 - **Connect sequence:**
   1. Server greets with `&*#S#*&{"command":0}&*#E#*&`.
   2. Garden sends `command: 1` (auth) and `command: 2` (init pull with `routerMac`, `devRouterIP`), then `command: 6` (firmware version check for `SW`, `TU`, `KFW`).
-  3. Server replies `command: 1` (`"result":"authentication_right!"`), `command: 2`, and `command: 6` metadata (`fw_url: ""` suppresses OTA).
+  3. Server replies `command: 1` (`"result":"authentication_right!"`), `command: 2`, and `command: 6` metadata (`fw_url: ""` suppresses OTA; target identifiers are `Formal`/`TestFormal` for `SW`, `Tudan`/`TestTudan` for `TU` UI assets, and `Kfw`/`TestKfw` for `KFW` Wi-Fi module).
 - **State reports (`command: 3`, G→C every ~5 s and immediately after changes):** Carries `pullData.plantStatus` with hex-encoded schedules (`lightCycle` `onHH onMM offHH offMM`, `pumpCycle` `{on:04x}{off:04x}`, `clock` `HHMMSS`, `audioAlarmCycle` `startHH startMM endHH endMM`), `lightDimming` (0–100), `pumpStat`, `pumpLevel`, `nutriCycle`, `nutriRemindDay`, `plantedType`, `plantedDay`, `sunRise`, `sunSet`, `sunFunStatus`, `vacationMode`, `audioAlarmStat`, `pumpSafetyMode`, `pumpHydro`. Server replies `{"command":3}`.
-- **Control commands (`command: 2`, C→G):** Partial `plantConfig` JSON inside `{"command":2,"updateDate":"...","airGuid":"AA:BB:CC:DD:EE:FF","result":{"plantConfig":{"airGuid":"AA:BB:CC:DD:EE:FF","configID":1,"chooseGarden":0,...}}}`. Observed keys include `lightDimming` (`0` = off), `lightCycle` + `lightTemp` + `lightDimming`, `pumpTest: 1`, `pumpCycle` (stops pump test / sets interval), `plantedType`, `plantedDay`, `nutriCycle`, `nutriRemindDay`/`nutriStatus`/`nutriStatusFlag`, `sunFunStatus`/`sunFunSwitch`/`sunRise`/`sunSet`, `vacationMode`, `audioAlarmStat`/`audioAlarmCycle`/`audioAlarmCycleSet`, `pumpSafetyMode`, `pumpHydro`, and `clock`.
+- **Control commands (`command: 2`, C→G):** Partial `plantConfig` JSON inside `{"command":2,"updateDate":"...","airGuid":"AA:BB:CC:DD:EE:FF","result":{"plantConfig":{"airGuid":"AA:BB:CC:DD:EE:FF","configID":1,"chooseGarden":0,...}}}`. Static decompilation of `AeroGarden_KFW-V0.47.bin` (`FUN_08044884` / `FUN_08046468`) shows all 22 parsed `plantConfig` keys and their exact MCU packing rules:
+  - Light & schedule: `lightDimming`, `lightTemp`, `lightCycle`, `vacationMode`.
+  - Sunrise/Sunset: `sunFunSwitch`, `sunRise`, `sunSet`. Firmware only sets the internal change bit (`sunRiseSetStatusChange = 1`) when **both** `sunRise` and `sunSet` are present in the same `plantConfig` message.
+  - Pump & water: `pumpCycle`, `pumpTest`, `pumpRemind4Hour` (4-hour low-water alarm snooze), `pumpDrain`, `pumpDrainState`, `chooseGarden`. (`pumpSafetyMode` and `pumpHydro` appear only in `plantStatus` and are ignored in `command: 2` `plantConfig`.)
+  - Nutrients & clock: `plantedType`, `plantedDay`, `nutriCycle`, `nutriRemindDay`, `nutriStatus` (`2` resets countdown to `nutriCycle`; `nutriStatusFlag` is not read in `plantConfig`), `clock`.
+  - Audio alerts: `audioAlarmStat`, `audioAlarmCycleSet`, `audioAlarmCycle`. Firmware unconditionally packs all three into the UART frame, so omitting `audioAlarmCycleSet`/`audioAlarmCycle` (or `audioAlarmStat`) zeroes the omitted fields.
+- **Other commands:** `command: 4` (Farm motorized trellis `upCtl`, `downCtl`, `chooseGarden`, packed into UART `0x3d`) and `command: 7` (pairing / unpair completion `deviceID`, `option`, mapped to UART `0x36`/`0x3b`). **[OBS][FW]**
+
+### MediaTek MT7682 Wi-Fi ↔ Main MCU UART Protocol
+
+Decompilation of `AeroGarden_KFW-V0.47.bin` (`FUN_08044ef0` / `FUN_080473bc`) confirms the MT7682 Wi-Fi SoC speaks a `0xC5`-framed binary protocol over UART1 to the main controller MCU (`SW`), with no touchscreen UI command set exposed on the Wi-Fi chip:
+
+- `0x01` device info / OTA query, `0x02` `DEV_INFO_ack`, `0x04`/`0x05` status poll, `0x07` keepalive/poll, `0x0d` WebSocket/Wi-Fi icon status, `0x13` 33-byte `plantConfig` push, `0x18` RTC clock sync, `0x1c` 1 KB `SW` MCU OTA chunks, `0x20` Wi-Fi scan list, `0x21` `plantStatus` telemetry report, `0x22` SoftAP SSID/key write, `0x2c` 1 KB `TU` display-asset OTA chunks, `0x36`/`0x3b` pairing result, `0x3d` Farm trellis lift, `0x41` Wi-Fi module reboot.
+
+Note also that `http://app5.aerogarden.com/api/Admin/GetCA?aioGuid=%s&fwModule=kfw` is hardcoded in flash `.rodata` (no NVDM override exists for the bootstrap host), while `websocketHost` and `websocketPort` from `GetCA` are honored dynamically in RAM (`FUN_08044ca8` / `FUN_08046014`). **[FW]**
 
 ### Observed unit
 
@@ -470,7 +488,7 @@ C5 | len | cmdHi cmdLo | plen | hdrChk | payload... | pChk
 
 Usage by the app: open a TCP connection to the garden's LAN address (taken from the cloud state `network.deviceIpAddress`, 5 second connect timeout), write the frame, and close the socket to stop. A connect-then-disconnect is also used as a reachability probe.
 
-Only the seven Farm models use this in the app. The Bounty, Bounty Elite, Bounty Classic and Harvest do not. On a Bounty Elite, port 8080 **does accept a TCP connection** but returns nothing to a `C5` lift frame, to other `C5` command ids, or to a plain read — consistent with a light-lift server whose only effect is physical (a motor) with no network reply, on a unit that has no lift. Whether it exposes any other local interface is unknown. **[OBS]**
+Only the seven Farm models use this in the app. The Bounty, Bounty Elite, Bounty Classic and Harvest do not. On a Bounty Elite, port 8080 (`farmSocketServerEntry` in `KFW-V0.47`, `FUN_0804766c`) **does accept a TCP connection** in STA mode, but it only decodes command `0x3d` (motorized trellis lift) and automatically sends a stop frame (`0`) on idle timeout (500 ms) or disconnect — returning no reply to the client and exposing no other local STA control API. **[OBS][FW]**
 
 ---
 

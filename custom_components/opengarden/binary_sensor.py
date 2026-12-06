@@ -11,6 +11,7 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .entity import OpenGardenEntity, register_platform_devices
@@ -22,8 +23,9 @@ class _BinarySpec:
     key: str
     name: str
     icon: str
-    device_class: BinarySensorDeviceClass
+    device_class: BinarySensorDeviceClass | None
     is_on_fn: Callable[[OpenGardenDevice], bool]
+    category: EntityCategory | None = None
 
 
 _BINARY_SENSORS: tuple[_BinarySpec, ...] = (
@@ -50,6 +52,22 @@ _BINARY_SENSORS: tuple[_BinarySpec, ...] = (
         "mdi:water-pump",
         BinarySensorDeviceClass.RUNNING,
         lambda d: int(d.state.get("pumpStat") or 0) == 1,
+    ),
+    _BinarySpec(
+        "pump_safety_mode",
+        "Pump Safety Mode",
+        "mdi:shield-check-outline",
+        None,
+        lambda d: int(d.state.get("pumpSafetyMode") or 0) == 1,
+        EntityCategory.DIAGNOSTIC,
+    ),
+    _BinarySpec(
+        "hydro_mode",
+        "Hydro Mode",
+        "mdi:waves",
+        None,
+        lambda d: int(d.state.get("pumpHydro") or 0) == 1,
+        EntityCategory.DIAGNOSTIC,
     ),
 )
 
@@ -98,7 +116,9 @@ class OpenGardenStateBinarySensor(OpenGardenEntity, BinarySensorEntity):
         self._spec = spec
         self._attr_name = spec.name
         self._attr_icon = spec.icon
-        self._attr_device_class = spec.device_class
+        if spec.device_class is not None:
+            self._attr_device_class = spec.device_class
+        self._attr_entity_category = spec.category
 
     @property
     def is_on(self) -> bool:

@@ -26,6 +26,7 @@ async def async_setup_entry(
         async_add_entities,
         lambda hub, mac: [
             OpenGardenResetPlantFoodButton(hub, mac),
+            OpenGardenSnoozeLowWaterButton(hub, mac),
             OpenGardenSyncClockButton(hub, mac),
         ],
     )
@@ -46,10 +47,22 @@ class OpenGardenResetPlantFoodButton(OpenGardenEntity, ButtonEntity):
             self.mac,
             {
                 "nutriRemindDay": cycle,
-                "nutriStatus": 1,
-                "nutriStatusFlag": 0,
+                "nutriStatus": 2,
             },
         )
+
+
+class OpenGardenSnoozeLowWaterButton(OpenGardenEntity, ButtonEntity):
+    """Button to snooze the low-water alert for 4 hours."""
+
+    _attr_name = "Snooze Low Water"
+    _attr_icon = "mdi:alarm-snooze"
+
+    def __init__(self, hub: OpenGardenHub, mac: str) -> None:
+        super().__init__(hub, mac, "snooze_low_water")
+
+    async def async_press(self) -> None:
+        await self.hub.async_send_control(self.mac, {"pumpRemind4Hour": 1})
 
 
 class OpenGardenSyncClockButton(OpenGardenEntity, ButtonEntity):

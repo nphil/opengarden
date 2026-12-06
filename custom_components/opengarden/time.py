@@ -80,4 +80,6 @@ class OpenGardenScheduleTime(OpenGardenEntity, TimeEntity):
         payload: dict[str, Any] = {self._spec.state_field: new_hex}
         if self._spec.extra_flag:
             payload[self._spec.extra_flag] = 1
+            raw_stat = self.device.state.get("audioAlarmStat")
+            payload["audioAlarmStat"] = int(raw_stat) if raw_stat is not None else 0
         await self.hub.async_send_control(self.mac, payload)

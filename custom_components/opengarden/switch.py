@@ -21,7 +21,6 @@ class _SwitchSpec:
     name: str
     icon: str
     state_field: str
-    extra_fields: tuple[str, ...] = ()
     category: EntityCategory | None = None
 
 
@@ -31,7 +30,6 @@ _SWITCHES: tuple[_SwitchSpec, ...] = (
         "Sunrise & Sunset",
         "mdi:weather-sunset-up",
         "sunFunStatus",
-        ("sunFunSwitch",),
         EntityCategory.CONFIG,
     ),
     _SwitchSpec(
@@ -39,7 +37,6 @@ _SWITCHES: tuple[_SwitchSpec, ...] = (
         "Vacation Mode",
         "mdi:palm-tree",
         "vacationMode",
-        (),
         EntityCategory.CONFIG,
     ),
     _SwitchSpec(
@@ -47,23 +44,6 @@ _SWITCHES: tuple[_SwitchSpec, ...] = (
         "Audio Alerts",
         "mdi:volume-high",
         "audioAlarmStat",
-        (),
-        EntityCategory.CONFIG,
-    ),
-    _SwitchSpec(
-        "pump_safety_mode",
-        "Pump Safety Mode",
-        "mdi:shield-check-outline",
-        "pumpSafetyMode",
-        (),
-        EntityCategory.CONFIG,
-    ),
-    _SwitchSpec(
-        "hydro_mode",
-        "Hydro Mode",
-        "mdi:waves",
-        "pumpHydro",
-        (),
         EntityCategory.CONFIG,
     ),
 )
@@ -119,9 +99,24 @@ class OpenGardenBoolSwitch(OpenGardenEntity, SwitchEntity):
         return int(self.device.state.get(self._spec.state_field) or 0) == 1
 
     async def _set_value(self, val: int) -> None:
-        payload: dict[str, Any] = {self._spec.state_field: val}
-        for extra in self._spec.extra_fields:
-            payload[extra] = val
+        state = self.device.state
+        if self._spec.key == "sunrise_sunset":
+            raw_sr = state.get("sunRise")
+            raw_ss = state.get("sunSet")
+            payload: dict[str, Any] = {
+                "sunFunSwitch": val,
+                "sunRise": int(raw_sr) if raw_sr is not None else 30,
+                "sunSet": int(raw_ss) if raw_ss is not None else 30,
+            }
+        elif self._spec.key == "audio_alerts":
+            raw_set = state.get("audioAlarmCycleSet")
+            payload = {
+                "audioAlarmStat": val,
+                "audioAlarmCycleSet": int(raw_set) if raw_set is not None else 0,
+                "audioAlarmCycle": str(state.get("audioAlarmCycle") or "08001400"),
+            }
+        else:
+            payload = {self._spec.state_field: val}
         await self.hub.async_send_control(self.mac, payload)
 
     async def async_turn_on(self, **kwargs: Any) -> None:

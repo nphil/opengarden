@@ -7,7 +7,7 @@
  * and a full hardware controls dialog.
  */
 
-const CARD_VERSION = "0.1.2";
+const CARD_VERSION = "0.1.3";
 
 const SUFFIX_KEYS = [
   ["light", "grow_light", "growLight"],
@@ -15,8 +15,8 @@ const SUFFIX_KEYS = [
   ["switch", "sunrise_sunset", "sunriseSunset"],
   ["switch", "vacation_mode", "vacationMode"],
   ["switch", "audio_alerts", "audioAlerts"],
-  ["switch", "pump_safety_mode", "pumpSafetyMode"],
-  ["switch", "hydro_mode", "hydroMode"],
+  ["binary_sensor", "pump_safety_mode", "pumpSafetyMode"],
+  ["binary_sensor", "hydro_mode", "hydroMode"],
   ["number", "sunrise_duration", "sunriseDuration"],
   ["number", "sunset_duration", "sunsetDuration"],
   ["number", "nutrient_cycle", "nutrientCycle"],
@@ -29,6 +29,7 @@ const SUFFIX_KEYS = [
   ["time", "audio_alerts_end", "audioAlertsEnd"],
   ["select", "plant_type", "plantType"],
   ["button", "reset_plant_food", "resetPlantFood"],
+  ["button", "snooze_low_water", "snoozeLowWater"],
   ["button", "sync_clock", "syncClock"],
   ["sensor", "water_level", "waterLevel"],
   ["sensor", "plant_food_reminder", "plantFoodReminder"],
@@ -106,8 +107,9 @@ const STYLES = `
   --og-radius: var(--ha-card-border-radius, 12px);
 }
 :host([data-theme="light"]) {
-  --og-gold: #e09c24;
-  --og-hydro: #0ea5e9;
+  --og-gold: #df9a1f;
+  --og-gold-ink: #231804;
+  --og-hydro: #0284c7;
   --og-hydro-deep: #0369a1;
   --og-leaf: #2f855a;
 }
@@ -130,9 +132,9 @@ ha-card {
 
 @container (min-width: 520px) {
   .og-shell {
-    grid-template-columns: minmax(220px, 0.95fr) 1.15fr;
+    grid-template-columns: minmax(235px, 0.96fr) 1.14fr;
     align-items: center;
-    gap: 20px;
+    gap: 22px;
     padding: 20px;
   }
 }
@@ -144,24 +146,33 @@ ha-card {
   align-items: center;
   justify-content: center;
   border-radius: 14px;
-  padding: 10px 8px 6px;
-  background: radial-gradient(
-    circle at 50% 24%,
-    color-mix(in srgb, var(--og-gold) calc(var(--og-light-pct, 0) * 0.16%), transparent),
-    transparent 70%
-  ),
-  color-mix(in srgb, var(--primary-text-color) 4%, transparent);
+  padding: 12px 10px 8px;
+  background:
+    radial-gradient(
+      ellipse 80% 55% at 50% 22%,
+      color-mix(in srgb, var(--og-gold) calc(var(--og-light-pct, 0) * 0.20%), transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 70% 35% at 50% 85%,
+      color-mix(in srgb, var(--og-hydro) 8%, transparent),
+      transparent 75%
+    ),
+    color-mix(in srgb, var(--primary-text-color) 3.5%, transparent);
   border: 1px solid color-mix(in srgb, var(--primary-text-color) 8%, transparent);
+  transition: background 220ms ease;
 }
 
 .og-svg {
   width: 100%;
-  max-width: 280px;
+  max-width: 292px;
   height: auto;
   display: block;
 }
 
-.og-cone {
+.og-cone,
+.og-cone-core,
+.og-deck-glow {
   transition: opacity 220ms ease;
 }
 
@@ -169,10 +180,11 @@ ha-card {
   transition: opacity 220ms ease, filter 220ms ease;
 }
 
-.og-water-wave {
+.og-water-wave,
+.og-water-wave-2 {
   transform-origin: center;
   opacity: 0;
-  transition: opacity 240ms ease;
+  transition: opacity 260ms ease;
 }
 
 .og-bubbles,
@@ -187,33 +199,47 @@ ha-card {
   opacity: 1;
 }
 
+.og-stage[data-pump="on"] .og-water-wave-2 {
+  opacity: 0.72;
+}
+
 .og-stage[data-pump="on"] .og-wave-path {
-  animation: og-wave-slide 2.8s linear infinite;
+  animation: og-wave-slide 2.5s linear infinite;
+}
+
+.og-stage[data-pump="on"] .og-wave-path-2 {
+  animation: og-wave-slide-rev 3.4s linear infinite;
 }
 
 .og-stage[data-pump="on"] .og-bubble {
-  animation: og-bubble-rise 2.2s ease-in infinite;
+  animation: og-bubble-rise 2.1s ease-in infinite;
 }
 
-.og-stage[data-pump="on"] .og-bubble-b { animation-delay: 0.55s; animation-duration: 2.5s; }
-.og-stage[data-pump="on"] .og-bubble-c { animation-delay: 1.1s; animation-duration: 1.9s; }
-.og-stage[data-pump="on"] .og-bubble-d { animation-delay: 1.55s; animation-duration: 2.4s; }
-.og-stage[data-pump="on"] .og-bubble-e { animation-delay: 0.3s; animation-duration: 2.7s; }
+.og-stage[data-pump="on"] .og-bubble-b { animation-delay: 0.45s; animation-duration: 2.4s; }
+.og-stage[data-pump="on"] .og-bubble-c { animation-delay: 0.95s; animation-duration: 1.85s; }
+.og-stage[data-pump="on"] .og-bubble-d { animation-delay: 1.35s; animation-duration: 2.3s; }
+.og-stage[data-pump="on"] .og-bubble-e { animation-delay: 0.25s; animation-duration: 2.6s; }
+.og-stage[data-pump="on"] .og-bubble-f { animation-delay: 1.7s; animation-duration: 2.0s; }
 
 .og-stage[data-pump="on"] .og-drop {
-  animation: og-drop-fall 1.15s ease-in infinite;
+  animation: og-drop-fall 1.1s ease-in infinite;
 }
-.og-stage[data-pump="on"] .og-drop-b { animation-delay: 0.38s; }
-.og-stage[data-pump="on"] .og-drop-c { animation-delay: 0.76s; }
+.og-stage[data-pump="on"] .og-drop-b { animation-delay: 0.36s; }
+.og-stage[data-pump="on"] .og-drop-c { animation-delay: 0.72s; }
 
 .og-stage[data-lit="on"] .og-canopy {
-  animation: og-sway 5.5s ease-in-out infinite;
-  transform-origin: 160px 176px;
+  animation: og-sway 5.8s ease-in-out infinite;
+  transform-origin: 160px 182px;
 }
 
 @keyframes og-wave-slide {
   0% { transform: translateX(0); }
   100% { transform: translateX(-44px); }
+}
+
+@keyframes og-wave-slide-rev {
+  0% { transform: translateX(-44px); }
+  100% { transform: translateX(0); }
 }
 
 @keyframes og-bubble-rise {
@@ -236,6 +262,7 @@ ha-card {
 
 @media (prefers-reduced-motion: reduce) {
   .og-stage[data-pump="on"] .og-wave-path,
+  .og-stage[data-pump="on"] .og-wave-path-2,
   .og-stage[data-pump="on"] .og-bubble,
   .og-stage[data-pump="on"] .og-drop,
   .og-stage[data-lit="on"] .og-canopy {
@@ -562,113 +589,185 @@ dialog.og-dialog::backdrop {
 `;
 
 const SVG_MARKUP = `
-<svg class="og-svg" viewBox="0 0 320 278" role="img" aria-label="AeroGarden illustration">
+<svg class="og-svg" viewBox="0 0 320 286" role="img" aria-label="AeroGarden Bounty Elite illustration">
   <defs>
+    <radialGradient id="og-floor-shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#000000" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="og-metal" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#8c99a8"/>
-      <stop offset="45%" stop-color="#dce4ee"/>
-      <stop offset="100%" stop-color="#64707d"/>
+      <stop offset="0%" stop-color="#6e7a88"/>
+      <stop offset="28%" stop-color="#cbd5e1"/>
+      <stop offset="52%" stop-color="#f1f5f9"/>
+      <stop offset="78%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#52606d"/>
+    </linearGradient>
+    <linearGradient id="og-metal-h" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#64748b"/>
+      <stop offset="20%" stop-color="#cbd5e1"/>
+      <stop offset="50%" stop-color="#f8fafc"/>
+      <stop offset="80%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#64748b"/>
     </linearGradient>
     <linearGradient id="og-body-dark" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#222c3a"/>
-      <stop offset="100%" stop-color="#131922"/>
+      <stop offset="0%" stop-color="#2a3444"/>
+      <stop offset="55%" stop-color="#1b2330"/>
+      <stop offset="100%" stop-color="#111722"/>
     </linearGradient>
     <linearGradient id="og-body-light" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#e3eaf1"/>
+      <stop offset="55%" stop-color="#f1f5f9"/>
+      <stop offset="100%" stop-color="#dbe3ec"/>
+    </linearGradient>
+    <linearGradient id="og-deck-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#354152"/>
+      <stop offset="100%" stop-color="#222b38"/>
     </linearGradient>
     <linearGradient id="og-cone-grad" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffe79a" stop-opacity="0.62"/>
-      <stop offset="55%" stop-color="#f2b84b" stop-opacity="0.20"/>
+      <stop offset="0%" stop-color="#fff0b3" stop-opacity="0.54"/>
+      <stop offset="48%" stop-color="#f2b84b" stop-opacity="0.22"/>
       <stop offset="100%" stop-color="#f2b84b" stop-opacity="0"/>
     </linearGradient>
+    <linearGradient id="og-cone-core-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fffbeb" stop-opacity="0.65"/>
+      <stop offset="40%" stop-color="#fde68a" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#f2b84b" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="og-deck-wash" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fde68a" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#f2b84b" stop-opacity="0"/>
+    </radialGradient>
     <linearGradient id="og-water-ok" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#56ccf2" stop-opacity="0.88"/>
-      <stop offset="100%" stop-color="#0284c7" stop-opacity="0.95"/>
+      <stop offset="0%" stop-color="#67d8f7" stop-opacity="0.90"/>
+      <stop offset="45%" stop-color="#22b0e8" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#026aa7" stop-opacity="0.98"/>
     </linearGradient>
     <linearGradient id="og-water-low" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.88"/>
-      <stop offset="100%" stop-color="#d97706" stop-opacity="0.95"/>
+      <stop offset="0%" stop-color="#fcd34d" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#d97706" stop-opacity="0.96"/>
     </linearGradient>
+    <filter id="og-glow" x="-20%" y="-60%" width="140%" height="260%">
+      <feGaussianBlur stdDeviation="4.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
     <clipPath id="og-tank-clip">
-      <rect x="66" y="202" width="188" height="44" rx="11"/>
+      <rect x="68" y="208" width="184" height="44" rx="11"/>
     </clipPath>
   </defs>
 
-  <!-- Telescoping rear stainless post -->
-  <rect x="153" y="42" width="14" height="142" rx="4" fill="url(#og-metal)"/>
-  <rect x="156" y="42" width="3" height="142" fill="#ffffff" opacity="0.35"/>
+  <!-- Grounded ambient shadow -->
+  <ellipse cx="160" cy="272" rx="108" ry="8" fill="url(#og-floor-shadow)"/>
 
-  <!-- Volumetric grow light cone -->
-  <polygon class="og-cone" points="72,56 248,56 276,184 44,184" fill="url(#og-cone-grad)" opacity="0"/>
+  <!-- Telescoping stainless steel rear post + collar -->
+  <rect x="154" y="42" width="12" height="144" rx="4" fill="url(#og-metal)"/>
+  <rect x="157" y="42" width="2.5" height="144" fill="#ffffff" opacity="0.42"/>
+  <rect x="151" y="138" width="18" height="7" rx="2.5" fill="url(#og-metal-h)" stroke="rgba(15,23,42,0.28)" stroke-width="0.6"/>
 
-  <!-- Light hood -->
-  <path class="og-hood-body" d="M52,32 C54,22 66,18 160,18 C254,18 266,22 268,32 L254,55 C250,58 70,58 66,55 Z"
+  <!-- Soft outer + crisp inner volumetric grow light cones -->
+  <polygon class="og-cone" points="64,53 256,53 288,188 32,188" fill="url(#og-cone-grad)" opacity="0"/>
+  <polygon class="og-cone-core" points="86,53 234,53 254,186 66,186" fill="url(#og-cone-core-grad)" opacity="0"/>
+
+  <!-- Top light wash reflected off canopy deck -->
+  <ellipse class="og-deck-glow" cx="160" cy="182" rx="92" ry="12" fill="url(#og-deck-wash)" opacity="0"/>
+
+  <!-- Sleek Bounty Elite light hood -->
+  <path class="og-hood-body"
+        d="M50,28 C53,17 70,13 160,13 C250,13 267,17 270,28 L256,51 C251,54 69,54 64,51 Z"
         fill="url(#og-body-dark)" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
-  <rect x="74" y="51" width="172" height="6" rx="3" fill="#464d57"/>
-  <rect class="og-led-bar" x="74" y="51" width="172" height="6" rx="3" fill="#ffe699" opacity="0"/>
+  <path d="M72,19 Q160,15 248,19" stroke="url(#og-metal-h)" stroke-width="1.6" stroke-linecap="round" fill="none" opacity="0.55"/>
+  <rect x="74" y="48" width="172" height="5.5" rx="2.75" fill="#46505d"/>
+  <rect class="og-led-bar" x="74" y="48" width="172" height="5.5" rx="2.75" fill="#fff2b8" filter="url(#og-glow)" opacity="0"/>
 
-  <!-- Botanical canopy rising from pods -->
+  <!-- Botanical foliage canopy anchored into pod domes -->
   <g class="og-canopy">
-    <!-- Left herbs -->
-    <path d="M98,176 C88,156 72,148 64,132 C80,130 96,140 103,166 Z" fill="#2f855a"/>
-    <path d="M104,176 C98,150 94,128 106,108 C118,124 120,148 112,176 Z" fill="#38a169"/>
-    <path d="M114,176 C122,150 138,142 146,126 C132,126 118,138 110,166 Z" fill="#48bb78"/>
-    <!-- Center tall bush -->
-    <path d="M154,176 C140,146 130,118 142,92 C158,108 164,138 160,176 Z" fill="#2f855a"/>
-    <path d="M162,176 C158,138 170,104 186,86 C192,114 184,146 168,176 Z" fill="#43a96a"/>
-    <path d="M166,176 C178,150 198,138 206,118 C190,118 174,132 164,164 Z" fill="#68d391" opacity="0.88"/>
-    <!-- Right herbs -->
-    <path d="M214,176 C206,154 198,136 208,118 C222,130 226,150 220,176 Z" fill="#38a169"/>
-    <path d="M222,176 C230,156 248,148 256,132 C240,130 226,142 218,166 Z" fill="#48bb78"/>
-    <!-- Sunlit highlight leaves (fade with brightness) -->
-    <path class="og-leaf-hi" d="M106,108 C114,122 114,140 109,156" stroke="#c6f6d5" stroke-width="1.8" stroke-linecap="round" fill="none" opacity="0.25"/>
-    <path class="og-leaf-hi" d="M186,86 C185,112 178,138 169,158" stroke="#c6f6d5" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.25"/>
+    <!-- Deep-emerald background depth leaves -->
+    <path d="M98,179 C84,154 64,142 56,122 C76,120 96,136 105,168 Z" fill="#1e6f4c"/>
+    <path d="M148,179 C130,142 120,114 134,84 C150,104 158,136 156,179 Z" fill="#237550"/>
+    <path d="M222,179 C234,154 256,144 264,124 C244,122 224,136 216,168 Z" fill="#257a53"/>
+
+    <!-- Mid-tone lush herb leaves -->
+    <path d="M104,179 C95,148 92,122 106,100 C120,118 122,148 112,179 Z" fill="#2f9462"/>
+    <path d="M114,179 C124,152 140,140 150,124 C134,122 118,136 110,168 Z" fill="#3dad72"/>
+    <path d="M161,179 C155,134 170,98 188,80 C196,112 186,148 168,179 Z" fill="#349e68"/>
+    <path d="M214,179 C205,152 198,132 208,110 C224,124 228,148 220,179 Z" fill="#2f9462"/>
+
+    <!-- Bright sunlit foreground shoots & leaf veins -->
+    <path d="M166,179 C180,148 202,134 212,112 C194,114 176,130 164,166 Z" fill="#52c786" opacity="0.92"/>
+    <path d="M138,179 C132,162 122,150 112,140 C125,142 135,154 142,179 Z" fill="#63d494" opacity="0.9"/>
+    <path d="M196,179 C202,162 212,152 222,144 C210,144 200,156 192,179 Z" fill="#63d494" opacity="0.9"/>
+    <path class="og-leaf-hi" d="M106,102 C113,120 113,142 108,162" stroke="#d1fae5" stroke-width="1.6" stroke-linecap="round" fill="none" opacity="0.22"/>
+    <path class="og-leaf-hi" d="M187,82 C186,112 178,140 169,164" stroke="#d1fae5" stroke-width="1.8" stroke-linecap="round" fill="none" opacity="0.24"/>
+    <path class="og-leaf-hi" d="M210,113 C200,130 186,146 174,162" stroke="#d1fae5" stroke-width="1.4" stroke-linecap="round" fill="none" opacity="0.18"/>
   </g>
 
-  <!-- Grow deck & pod rims -->
-  <path d="M46,184 C46,178 54,175 66,175 L254,175 C266,175 274,178 274,184 L268,191 L52,191 Z"
-        fill="#2b3544" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
-  <rect x="86" y="173" width="22" height="5" rx="2.5" fill="#718096"/>
-  <rect x="130" y="173" width="22" height="5" rx="2.5" fill="#718096"/>
-  <rect x="172" y="173" width="22" height="5" rx="2.5" fill="#718096"/>
-  <rect x="214" y="173" width="22" height="5" rx="2.5" fill="#718096"/>
+  <!-- Grow deck with sculpted pod collars and brown coco plugs -->
+  <path d="M46,189 C46,182 54,179 66,179 L254,179 C266,179 274,182 274,189 L269,197 L51,197 Z"
+        fill="url(#og-deck-grad)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+  <!-- Pod collars & peat plugs -->
+  <g>
+    <rect x="88" y="176" width="22" height="5" rx="2.5" fill="#7c8b9e"/>
+    <rect x="93" y="174.5" width="12" height="3" rx="1.5" fill="#6b4f3a"/>
+    <rect x="131" y="176" width="22" height="5" rx="2.5" fill="#7c8b9e"/>
+    <rect x="136" y="174.5" width="12" height="3" rx="1.5" fill="#6b4f3a"/>
+    <rect x="172" y="176" width="22" height="5" rx="2.5" fill="#7c8b9e"/>
+    <rect x="177" y="174.5" width="12" height="3" rx="1.5" fill="#6b4f3a"/>
+    <rect x="213" y="176" width="22" height="5" rx="2.5" fill="#7c8b9e"/>
+    <rect x="218" y="174.5" width="12" height="3" rx="1.5" fill="#6b4f3a"/>
+  </g>
 
-  <!-- Reservoir outer shell -->
-  <path class="og-basin-body" d="M44,191 L276,191 L266,246 C264,256 254,262 240,262 L80,262 C66,262 56,256 54,246 Z"
+  <!-- Tapered Bounty Elite basin body + stainless accent lip -->
+  <path class="og-basin-body"
+        d="M44,196 L276,196 L266,252 C264,262 254,269 240,269 L80,269 C66,269 56,262 54,252 Z"
         fill="url(#og-body-dark)" stroke="rgba(255,255,255,0.16)" stroke-width="1.2"/>
-  <rect x="46" y="189" width="228" height="4" rx="2" fill="url(#og-metal)" opacity="0.8"/>
+  <rect x="46" y="194" width="228" height="4.5" rx="2.25" fill="url(#og-metal-h)" opacity="0.92"/>
 
   <!-- Cutaway water reservoir window -->
-  <rect x="66" y="202" width="188" height="44" rx="11" fill="#0b111a" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
+  <rect x="68" y="208" width="184" height="44" rx="11" fill="#09101a" stroke="rgba(255,255,255,0.15)" stroke-width="1.1"/>
   <g clip-path="url(#og-tank-clip)">
     <!-- Water column (y/height adjusted dynamically for water level) -->
-    <rect class="og-water-fill" x="64" y="212" width="192" height="36" fill="url(#og-water-ok)"/>
-    <!-- Animated water wave surface -->
+    <rect class="og-water-fill" x="66" y="218" width="188" height="36" fill="url(#og-water-ok)"/>
+    <!-- Counter-phase secondary wave depth -->
+    <g class="og-water-wave-2">
+      <path class="og-wave-path-2"
+            d="M62,220 Q73,225 84,220 T106,220 T128,220 T150,220 T172,220 T194,220 T216,220 T238,220 T260,220 T282,220 T304,220 L304,234 L62,234 Z"
+            fill="#0ea5e9" opacity="0.40"/>
+    </g>
+    <!-- Primary shimmering surface wave -->
     <g class="og-water-wave">
-      <path class="og-wave-path" d="M60,213 Q71,208 82,213 T104,213 T126,213 T148,213 T170,213 T192,213 T214,213 T236,213 T258,213 T280,213 T302,213 L302,226 L60,226 Z"
-            fill="#90e0ef" opacity="0.48"/>
+      <path class="og-wave-path"
+            d="M62,219 Q73,213 84,219 T106,219 T128,219 T150,219 T172,219 T194,219 T216,219 T238,219 T260,219 T282,219 T304,219 L304,232 L62,232 Z"
+            fill="#a5f3fc" opacity="0.52"/>
     </g>
     <!-- Root trickle drops from grow deck when pump active -->
     <g class="og-trickle">
-      <line class="og-drop" x1="110" y1="201" x2="110" y2="209" stroke="#bae6fd" stroke-width="2" stroke-linecap="round"/>
-      <line class="og-drop og-drop-b" x1="160" y1="201" x2="160" y2="209" stroke="#bae6fd" stroke-width="2" stroke-linecap="round"/>
-      <line class="og-drop og-drop-c" x1="210" y1="201" x2="210" y2="209" stroke="#bae6fd" stroke-width="2" stroke-linecap="round"/>
+      <line class="og-drop" x1="108" y1="207" x2="108" y2="216" stroke="#bae6fd" stroke-width="2" stroke-linecap="round"/>
+      <line class="og-drop og-drop-b" x1="160" y1="207" x2="160" y2="216" stroke="#bae6fd" stroke-width="2" stroke-linecap="round"/>
+      <line class="og-drop og-drop-c" x1="212" y1="207" x2="212" y2="216" stroke="#bae6fd" stroke-width="2" stroke-linecap="round"/>
     </g>
-    <!-- Rising pump bubbles -->
+    <!-- Rising micro-bubbles -->
     <g class="og-bubbles">
-      <circle class="og-bubble" cx="96" cy="242" r="2.6" fill="#e0f2fe"/>
-      <circle class="og-bubble og-bubble-b" cx="128" cy="243" r="2.1" fill="#e0f2fe"/>
-      <circle class="og-bubble og-bubble-c" cx="160" cy="241" r="2.9" fill="#e0f2fe"/>
-      <circle class="og-bubble og-bubble-d" cx="192" cy="243" r="2.2" fill="#e0f2fe"/>
-      <circle class="og-bubble og-bubble-e" cx="224" cy="242" r="2.5" fill="#e0f2fe"/>
+      <circle class="og-bubble" cx="92" cy="248" r="2.4" fill="#e0f2fe"/>
+      <circle class="og-bubble og-bubble-b" cx="122" cy="249" r="1.9" fill="#e0f2fe"/>
+      <circle class="og-bubble og-bubble-c" cx="152" cy="247" r="2.8" fill="#e0f2fe"/>
+      <circle class="og-bubble og-bubble-d" cx="176" cy="249" r="2.0" fill="#e0f2fe"/>
+      <circle class="og-bubble og-bubble-e" cx="204" cy="248" r="2.5" fill="#e0f2fe"/>
+      <circle class="og-bubble og-bubble-f" cx="228" cy="249" r="1.7" fill="#e0f2fe"/>
     </g>
   </g>
-  <!-- Subtle glass highlight on tank window -->
-  <path d="M74,206 L246,206" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round" opacity="0.22"/>
+  <!-- Subtle sight-glass fill ticks + top specular highlight -->
+  <g stroke="#ffffff" stroke-width="1" stroke-linecap="round" opacity="0.28">
+    <line x1="242" y1="219" x2="247" y2="219"/>
+    <line x1="244" y1="229" x2="247" y2="229"/>
+    <line x1="242" y1="239" x2="247" y2="239"/>
+  </g>
+  <path d="M76,212 L244,212" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round" opacity="0.24"/>
 
   <!-- Front status dot -->
-  <circle class="og-status-led" cx="160" cy="254" r="3" fill="#43a96a"/>
+  <circle class="og-status-led" cx="160" cy="260.5" r="3.2" fill="#43a96a"/>
 </svg>
 `;
 
@@ -787,11 +886,14 @@ class OpenGardenCard extends HTMLElement {
     this._els = {
       stage: root.querySelector(".og-stage"),
       cone: root.querySelector(".og-cone"),
+      coneCore: root.querySelector(".og-cone-core"),
+      deckGlow: root.querySelector(".og-deck-glow"),
       ledBar: root.querySelector(".og-led-bar"),
       hoodBody: root.querySelector(".og-hood-body"),
       basinBody: root.querySelector(".og-basin-body"),
       waterFill: root.querySelector(".og-water-fill"),
       wavePath: root.querySelector(".og-wave-path"),
+      wavePath2: root.querySelector(".og-wave-path-2"),
       statusLed: root.querySelector(".og-status-led"),
       leafHis: root.querySelectorAll(".og-leaf-hi"),
       title: root.querySelector(".og-title"),
@@ -896,10 +998,12 @@ class OpenGardenCard extends HTMLElement {
     const frac = p / 100;
     this._els.stage.dataset.lit = p > 0 ? "on" : "off";
     this._els.stage.style.setProperty("--og-light-pct", String(p));
-    this._els.cone.setAttribute("opacity", p > 0 ? (0.12 + 0.88 * frac).toFixed(2) : "0");
-    this._els.ledBar.setAttribute("opacity", p > 0 ? (0.35 + 0.65 * frac).toFixed(2) : "0");
+    this._els.cone.setAttribute("opacity", p > 0 ? (0.14 + 0.86 * frac).toFixed(2) : "0");
+    this._els.coneCore.setAttribute("opacity", p > 0 ? (0.12 + 0.78 * frac).toFixed(2) : "0");
+    this._els.deckGlow.setAttribute("opacity", p > 0 ? (0.15 + 0.75 * frac).toFixed(2) : "0");
+    this._els.ledBar.setAttribute("opacity", p > 0 ? (0.4 + 0.6 * frac).toFixed(2) : "0");
     this._els.leafHis.forEach((el) =>
-      el.setAttribute("opacity", p > 0 ? (0.2 + 0.65 * frac).toFixed(2) : "0.08")
+      el.setAttribute("opacity", p > 0 ? (0.18 + 0.58 * frac).toFixed(2) : "0.06")
     );
     this._els.pct.textContent = `${Math.round(p)}%`;
     this._els.slider.style.setProperty("--og-fill", `${p}%`);
@@ -1037,6 +1141,16 @@ class OpenGardenCard extends HTMLElement {
       grp.appendChild(row);
     };
 
+    const addReadOnly = (grp, label, key) => {
+      const st = this._state(key);
+      if (!st) return;
+      const row = document.createElement("div");
+      row.className = "og-row";
+      const val = st.state === "on" ? "Enabled" : st.state === "off" ? "Off" : st.state;
+      row.innerHTML = `<span>${escapeHtml(label)}</span><span style="color:var(--secondary-text-color)">${escapeHtml(val)}</span>`;
+      grp.appendChild(row);
+    };
+
     const gPlant = addGroup("Crop & nutrients");
     addSelect(gPlant, "Plant type", "plantType");
     addNumber(gPlant, "Days planted", "daysPlanted");
@@ -1054,12 +1168,13 @@ class OpenGardenCard extends HTMLElement {
     const gPump = addGroup("Pump & modes");
     addNumber(gPump, "Pump on duration", "pumpOnDuration");
     addNumber(gPump, "Pump off duration", "pumpOffDuration");
-    addSwitch(gPump, "Hydro mode", "hydroMode");
-    addSwitch(gPump, "Pump safety mode", "pumpSafetyMode");
+    addButton(gPump, "Snooze low water (4 h)", "snoozeLowWater");
     addSwitch(gPump, "Vacation mode", "vacationMode");
     addSwitch(gPump, "Audio alerts", "audioAlerts");
     addTime(gPump, "Audio alerts start", "audioAlertsStart");
     addTime(gPump, "Audio alerts end", "audioAlertsEnd");
+    addReadOnly(gPump, "Pump safety mode", "pumpSafetyMode");
+    addReadOnly(gPump, "Hydro mode", "hydroMode");
   }
 
   _render() {
@@ -1104,9 +1219,13 @@ class OpenGardenCard extends HTMLElement {
     this._els.waterChip.dataset.tone = lowWater ? "warn" : "hydro";
     this._els.waterText.textContent = lowWater ? "Low water" : "Water ok";
     this._els.waterFill.setAttribute("fill", lowWater ? "url(#og-water-low)" : "url(#og-water-ok)");
-    this._els.waterFill.setAttribute("y", lowWater ? "232" : "212");
+    this._els.waterFill.setAttribute("y", lowWater ? "238" : "218");
     this._els.waterFill.setAttribute("height", lowWater ? "16" : "36");
     this._els.wavePath.setAttribute(
+      "transform",
+      lowWater ? "translate(0, 20)" : "translate(0, 0)"
+    );
+    this._els.wavePath2.setAttribute(
       "transform",
       lowWater ? "translate(0, 20)" : "translate(0, 0)"
     );

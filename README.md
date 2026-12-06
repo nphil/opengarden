@@ -23,8 +23,8 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) normally rely on the vendo
 
 | Area | State |
 |---|---|
-| Home Assistant integration & custom card | **Working (`v0.1.2`)** — installable via HA Marketplace / HACS |
-| Garden-to-cloud TLS & WebSocket protocol | Decoded (`&*#S#*&{...}&*#E#*&`, commands `0–6`, live `plantStatus` & `plantConfig`) |
+| Home Assistant integration & custom card | **Working (`v0.1.3`)** — installable via HA Marketplace / HACS |
+| Garden-to-cloud TLS & WebSocket protocol | Decoded (`&*#S#*&{...}&*#E#*&`, commands `0–7`, live `plantStatus` & `plantConfig`) |
 | CA trust file framing (`intretech_crc32`) | Decoded 5-for-5 and generated dynamically with one-click Stock CA revert |
 | Standalone Docker/Python bridge (`bridge/`) | Working (`local`, `passthrough`, `capture-local`, `stock-probe`, `revert`) |
 | Phone-app-to-cloud REST API (`v1/*`) | Documented in [docs/protocol.md](docs/protocol.md) |
@@ -53,8 +53,8 @@ Every connected garden creates a device with full local control and real-time pu
 | Category | Entities |
 |---|---|
 | **Grow Light** | `light.*_grow_light` (on/off + 1–100% dimming), `time.*_light_on_time`, `time.*_light_off_time`, `switch.*_sunrise_sunset`, `number.*_sunrise_duration`, `number.*_sunset_duration` |
-| **Pump & Hydro** | `switch.*_pump_test`, `binary_sensor.*_pump_running`, `number.*_pump_on_duration`, `number.*_pump_off_duration`, `switch.*_hydro_mode`, `switch.*_pump_safety_mode` |
-| **Water & Nutrients** | `sensor.*_water_level` (`ok`/`low`), `binary_sensor.*_low_water`, `sensor.*_plant_food_reminder`, `binary_sensor.*_add_plant_food`, `number.*_nutrient_cycle`, `button.*_reset_plant_food` |
+| **Pump & Hydro** | `switch.*_pump_test`, `binary_sensor.*_pump_running`, `number.*_pump_on_duration`, `number.*_pump_off_duration`, read-only `binary_sensor.*_hydro_mode`, `binary_sensor.*_pump_safety_mode` |
+| **Water & Nutrients** | `sensor.*_water_level` (`ok`/`low`), `binary_sensor.*_low_water`, `button.*_snooze_low_water` (4 h snooze), `sensor.*_plant_food_reminder`, `binary_sensor.*_add_plant_food`, `number.*_nutrient_cycle`, `button.*_reset_plant_food` |
 | **Crop & Modes** | `select.*_plant_type` (Herbs, Tomatoes, Lettuce, Peppers, Flowers, Seed Starter, Grow Bowl, Custom, Microgreens), `number.*_days_planted`, `switch.*_vacation_mode`, `switch.*_audio_alerts`, `time.*_audio_alerts_start`, `time.*_audio_alerts_end`, `button.*_sync_clock` |
 | **Status & Diagnostics** | `binary_sensor.*_connected`, `sensor.*_light_schedule`, `sensor.*_pump_schedule`, `sensor.*_garden_clock`, plus diagnostic sensors (`firmware`, `ip_address`, `wifi_ssid`, disabled by default) |
 
@@ -80,10 +80,10 @@ Features:
 
 ## Rollback to Stock Cloud
 
-OpenGarden includes a one-click revert path in **Settings → Devices & Services → OpenGarden → Configure**:
-1. Enable **Restore Stock Cloud CA (DigiCert G2)** and submit (serves the original DigiCert Global Root G2 certificate wrapped with `intretech_crc32` at an incremented `versionCode`).
-2. Power-cycle the garden (or reconnect Wi-Fi) so it downloads the bumped stock CA.
-3. Remove your `app5.aerogarden.com` local DNS rule.
+Because the garden stores the downloaded CA certificate and WebSocket endpoint **only in volatile RAM** (never in flash), rolling back to stock requires no flash changes:
+
+1. Remove your `app5.aerogarden.com` local DNS rule and power-cycle the garden (instant factory restore).
+2. *(Optional, without unplugging)* Enable **Restore Stock Cloud CA (DigiCert G2)** in **Settings → Devices & Services → OpenGarden → Configure**, submit, reconnect Wi-Fi, then remove the DNS rule.
 
 ---
 
