@@ -68,37 +68,25 @@ A 2023 forum thread notes the router shows a new device when the garden joins, e
 5. The new app never talks to a Bounty Elite on the LAN. The only LAN socket code is the Farm light lift (TCP 8080, `C5` frames) and the SoftAP set-up of older Harvest models.
 6. Light and pump schedules use decimal string encodings in the new API (`HHMMHHMM`, `{on:03}{off:03}`), versus hex in the old API.
 7. The old app's Wi-Fi gardens were controlled only through the cloud; its `C5` socket frames are unused code there.
-8. The legacy app's bundled BLE grow-light firmware image (`assets/AeroGarden_HW-V9.0_SW-V0.02.bin`) uses the same 32-byte header format and `intretech_crc32` checksum algorithm as the Wi-Fi garden's `CA-*.bin` trust files (`CA-KFW-2041-DIGI-G2.bin` and `CA-MFW-2041-DIGI-G2.bin`), enabling local bridge CA packaging without modifying the hardware.
-9. The garden-to-cloud application protocol inside port 8443 TLS appears in neither app and is next to be captured and decoded.
-10. No firmware or update endpoint exists in either app for Wi-Fi gardens. Firmware updates are therefore most likely delivered over the garden-to-cloud link.
+8. The legacy app's bundled BLE grow-light firmware image (`assets/AeroGarden_HW-V9.0_SW-V0.02.bin`) uses the same 32-byte header format and `intretech_crc32` checksum algorithm as the Wi-Fi garden's `CA-*.bin` trust files (`CA-KFW-2041-DIGI-G2.bin` and `CA-MFW-2041-DIGI-G2.bin`), enabling local CA packaging without modifying hardware.
+9. Live passthrough captures and static firmware analysis of `AeroGarden_KFW-V0.47.bin` subsequently decoded the complete port `8443` WebSocket protocol (`&*#S#*&{...}&*#E#*&`, commands `0–7`) — documented in [protocol.md](protocol.md).
+10. No firmware endpoint exists in either app for Wi-Fi gardens; OTA updates are advertised inside the port `8443` TLS connection (`command: 6`) and fetched from `/api/Admin/GetFile`. **[OBS][FW]**
 
 ### Traffic observation
 
-Observed on the owner's own network, for a Bounty Elite:
+Observed on the owner's own network, for a Bounty Elite (`KFW-V0.47 / SW-V1.02`):
 
-- The garden resolves `app5.aerogarden.com` and connects to it on **TCP port 8443 using TLS**.
-- It retrieves a **CA certificate over plain HTTP** from the same service.
-- It sends a **heartbeat every 2 seconds** and **reconnects automatically** if the connection drops.
-- An HTTPS `GET /` probe to `app5.aerogarden.com:8443` returns an Express HTTP response (`x-powered-by: Express`), consistent with HTTP/WebSocket framing inside TLS.
-- The CA trust file's 32-byte header checksum (`intretech_crc32`) is decoded and verified across both `CA-*.bin` variants and the bundled BLE firmware binary.
-- The application data inside the TLS connection has not yet been decoded and is next to be logged in Phase 1b.
+- The garden resolves `app5.aerogarden.com`, fetches the CA trust container over **plain HTTP** (`:80`), and connects over **`TLSv1.2` (`AES128-SHA`) RFC 6455 WebSocket** to `websocketHost:websocketPort` (default `8443`).
+- It sends 2-second WebSocket Ping/Pong keepalives, 45-second `command: 5` JSON heartbeats, and ~5-second `command: 3` `plantStatus` reports.
+- `command: 2` (`plantConfig`) delivers instant `local_push` control for lighting, pump cycles/test, schedules, sunrise/sunset ramps, nutrient resets, plant type/day, vacation mode, audio alerts, and clock sync.
 
 ## Local control approach
 
-The approach is the same pattern other projects use for cloud-connected devices (see the table below):
+OpenGarden implements the documented local server pattern in both [bridge/](../bridge) and the self-contained [Home Assistant integration](../custom_components/opengarden):
 
-1. **DNS / per-device forwarding.** A reversible per-device local DNS rule or router forwarding rule directs `app5.aerogarden.com` traffic for the garden's address only (`192.168.1.x`) to the local bridge (the phone app uses the same hostname and keeps talking to the cloud during capture). Nothing is changed on the garden.
-2. **Certificates.** The garden fetches a 32-byte-header-wrapped CA certificate over HTTP on port 80 and then validates port 8443 TLS against that CA. The bridge generates a compatible CA PEM (`<= 1316` bytes, `\r\n` line endings, backdated validity window) and wraps it with the `intretech_crc32` header, then presents a matching server certificate on port 8443.
-3. **Protocol capture and decode.** In Phase 1b, an optional passthrough diagnostic forwarding mode relays the garden's port 8443 connection upstream to `app5.aerogarden.com:8443` while recording bidirectional plaintext frames so normal operations (light, dimming, pump, schedules) can be decoded while the device remains online.
-4. **Standalone local bridge and API.** In Phase 3, passthrough forwarding is replaced with a self-hosted protocol handler exposing local state and controls to Home Assistant with zero external service dependency.
-
-If a firmware revision validates additional fields beyond chaining to the fetched CA, those details will be observed during Phase 1b, and the documented cloud REST API remains available as an independent option. Hardware work remains out of scope.
-
-Additional notes:
-
-- Re-pointing DNS or removing the per-device forwarding rule restores normal cloud operation, and keeping the vendor CA PEM re-packaged with `intretech_crc32` at an incremented `versionCode` provides a clean revert path if needed.
-- A firmware update can change the garden's protocol. Once local control works, the owner may prefer to keep the garden's update path unreachable (as the iRobot community recommends), so that updates are installed only when the owner chooses.
-- Plan order from the research: local CA packaging with passthrough diagnostic logging (Phase 1b), protocol decoding (Phase 2), standalone local bridge (Phase 3), and Home Assistant integration (Phase 4).
+1. **Per-device or LAN DNS:** A reversible local DNS record points `app5.aerogarden.com` at Home Assistant (or `bridge/`). Removing it and power-cycling restores stock cloud operation because the CA cert stays only in volatile RAM.
+2. **Dynamic CA certificates (`intretech_crc32`):** Serves a backdated CRLF CA PEM (`<= 1316` bytes) wrapped in the 32-byte `intretech_crc32` container over HTTP `:80`, plus a matching RSA server certificate on `:8443` (and supports optional DigiCert G2 stock-CA revert at a bumped `versionCode`).
+3. **In-process local WebSocket hub:** Home Assistant directly handles authentication (`command: 1`), suppresses unwanted OTA (`command: 6` with empty `fw_url`), acknowledges `plantStatus` (`command: 3`), and pushes `plantConfig` updates (`command: 2`) locally with zero internet dependency. See [architecture.md](architecture.md).
 
 ## Techniques from other projects
 
@@ -116,9 +104,9 @@ Additional notes:
 
 ## Hardware notes
 
-- Wi-Fi gardens use a Marvell 88MC200 with an 88W8801 Wi-Fi chip (older) or a MediaTek MT7682 (later), per FCC filings and the old app's provisioning code. Marvell's SDK is largely open source, and a community tool exists for converting Marvell 88MW30x firmware images; it has not been verified against the 88MC200.
-- No firmware dump of an AeroGarden has been published, and no UART protocol between a Wi-Fi module and a main MCU is documented. They may be one chip.
-- No reflash project exists for a Wi-Fi garden. ESP32 replacement of the controller has been done for the non-Wi-Fi Sprout only.
+- Wi-Fi gardens use a Marvell 88MC200 with an 88W8801 Wi-Fi chip (older, `MFW`) or a MediaTek MT7682 (later, `KFW`), per FCC filings and the old app's provisioning code.
+- On MediaTek `KFW-V0.47` Bounty Elite units, decompilation confirms the MT7682 Wi-Fi SoC runs separately from the main controller MCU (`SW`) and display/UI assets (`TU`), communicating over `0xC5`-framed UART1 packets (documented in [protocol.md](protocol.md#mediatek-mt7682-wi-fi--main-mcu-uart-protocol--nvdm)).
+- Flashing custom firmware is unnecessary for local control: stock firmware requires zero modification to redirect traffic via local DNS + `intretech_crc32` CA packaging, and stores trust certificates strictly in volatile RAM.
 
 ## Sources
 

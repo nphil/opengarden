@@ -1,122 +1,89 @@
 # Architecture
 
-OpenGarden has two parts: a **bridge** that the garden connects to instead of the vendor's cloud, and a **Home Assistant integration** that talks to the bridge. Phase 1a bridge scaffolding exists in `bridge/` and the CA-header checksum is solved; this document describes the overall architecture and implementation plan. The protocol details are in [protocol.md](protocol.md).
+OpenGarden provides **100% local (`local_push`) control** for AeroGarden Wi-Fi units in two deployment shapes:
+
+1. **Self-contained Home Assistant integration (primary):** `custom_components/opengarden/` runs both the HTTP CA endpoint and the `TLSv1.2` WebSocket hub directly inside Home Assistant — no extra container or external bridge required. It also bundles a zero-dependency animated SVG Lovelace card (`custom:opengarden-card`).
+2. **Standalone Docker/Python bridge (optional):** `bridge/` runs the same CA + TLS WebSocket engine outside Home Assistant for capture/passthrough debugging (`passthrough`, `capture-local`, `stock-probe`, `revert`) or split HTTP-80 / HA-IP setups.
+
+Full wire details live in [protocol.md](protocol.md).
 
 ## Overview
 
 ```
-                    your LAN
- +-----------+      DNS: app5.aerogarden.com -> bridge       +-----------------+
- |           |  TLS :8443   (and plain HTTP :80 for CA)      |                 |
- |  Garden   | --------------------------------------------> |     Bridge      |
- | (Wi-Fi)   | <--------------------------------------------  |  (OpenGarden)   |
- |           |        state reports / commands                |                 |
- +-----------+                                                +--------+--------+
-                                                                       |
-                                                              local API (HTTP/WebSocket)
-                                                                       |
-                                                              +--------v--------+
-                                                              |  Home Assistant |
-                                                              |  custom         |
-                                                              |  integration    |
-                                                              +-----------------+
+                                    your LAN
+ +-----------+   DNS: app5.aerogarden.com -> HA (or bridge)   +-------------------------+
+ |           |   HTTP :80 -> /api/Admin/GetCA & GetFile        |  Home Assistant         |
+ |  Garden   | ----------------------------------------------> |  OpenGarden Integration |
+ | (Wi-Fi)   |   TLSv1.2 :<websocketPort> (default 8443)       |  - GetCA/GetFile views  |
+ |           | <---------------------------------------------> |  - In-process WSS hub   |
+ +-----------+   &*#S#*&{...}&*#E#*& JSON (local_push)         |  - Entities + SVG Card  |
+                                                               +-------------------------+
 ```
 
-The garden is configured as it is today (Wi-Fi entered on its touchscreen). The only network change is that the local DNS server answers the garden's cloud hostname with the bridge's LAN address. No internet access is needed for operation.
+The garden keeps its normal Wi-Fi configuration entered on the touchscreen. The only network change is a local DNS A record pointing `app5.aerogarden.com` at your Home Assistant host (or standalone bridge). After fetching the local CA over plain HTTP on port 80, the garden connects with zero internet dependency.
 
-## Bridge server
+## Local Hub (`custom_components/opengarden/`)
 
-A small service, intended to run in a container on the same LAN as the garden.
-
-| Port | Protocol | Purpose |
+| Endpoint / Port | Transport | Purpose |
 |---|---|---|
-| 80 | HTTP | Serves the bridge's CA certificate. The garden is observed to fetch a CA certificate over plain HTTP before connecting. |
-| 8443 | TLS | Accepts the garden's connection using a server certificate signed by the bridge's CA. Handles the 2-second heartbeat and automatic reconnects, and the garden-to-cloud application protocol once decoded. |
-| local API port (to be chosen) | HTTP and WebSocket | Exposes garden state and accepts commands from Home Assistant. |
+| `:80` (`/api/Admin/GetCA`, `/api/Admin/GetFile`) | HTTP | Registers directly on Home Assistant's HTTP server when HA listens on plain HTTP `:80` (`http_mode: auto`), or falls back to an in-process standalone HTTP server. Returns `intretech_crc32`-wrapped CA metadata and binary, including `websocketHost` / `websocketPort`. |
+| `:8443` (configurable via `tls_port`) | TLSv1.2 (`AES128-SHA`) + WebSocket | Accepts the garden's persistent connection (`x-ais-aerogarden:1`), authenticates by MAC (`command: 1`), suppresses cloud OTA (`command: 6`), acknowledges 45 s heartbeats (`command: 5`), processes `plantStatus` updates (`command: 3`), and pushes `plantConfig` control frames (`command: 2`). |
+| `/opengarden/opengarden-card.js` | HTTP static | Bundled animated SVG card auto-registered in storage-mode Lovelace resources. |
 
-Responsibilities:
+### `GetCA` Steering & Split-Port Deployments
 
-- Generate and persist a CA and server certificate for the cloud hostname on first run (matching the CA PEM size/CRLF constraints and server certificate extensions documented in [protocol.md](protocol.md#certificate-compatibility-and-reversibility-notes)), and wrap the CA certificate in the 32-byte `intretech_crc32` container header.
-- Keep the garden's connection alive and support an optional passthrough diagnostic forwarding mode on port 8443 that relays TLS sessions upstream while recording bidirectional application bytes for protocol analysis.
-- Keep a clean revert path by retaining the ability to serve the vendor CA PEM re-packaged with `intretech_crc32` at an incremented `versionCode`.
-- Maintain the current state of each connected garden, keyed by MAC address.
-- Translate local API commands into messages for the garden.
-- Provide the state in the same shape as the vendor's phone-app API (`GET v1/devices`, `PUT v1/devices/{mac}`, with the decimal string encodings) so that code can be shared with a cloud-based integration if that fallback is ever needed. An optional compatibility mode could also serve the old form-encoded API for the existing community integrations.
-- Optionally allow the owner to keep the garden's firmware update path unreachable (for example by not forwarding unknown hostnames), so updates are never applied unexpectedly.
+Firmware analysis of `AeroGarden_KFW-V0.47.bin` (`FUN_08044ca8`, `FUN_08046014`) confirms that only `http://app5.aerogarden.com/api/Admin/GetCA...` is hardcoded in flash, while `websocketHost` and `websocketPort` returned by `GetCA` are honored dynamically in RAM. Users whose Home Assistant instance does not bind port `80` (for example behind HTTPS or a reverse proxy) can point `app5.aerogarden.com` at a minimal port-80 responder (`bridge/`) configured to return HA's IP and OpenGarden `tls_port`.
 
 ### Local DNS
 
-The bridge does not run DNS. The owner adds a single record on the router or local DNS server (for example in a Pi-hole, AdGuard Home or router host-override list):
+Only `app5.aerogarden.com` needs a local override:
 
 ```
-app5.aerogarden.com  ->  192.168.1.x   (the bridge)
+app5.aerogarden.com  ->  192.168.1.x   (Home Assistant or standalone bridge)
 ```
 
-The phone app uses the same hostname (`app5.aerogarden.com`), so a house-wide record would send the phone app to the bridge as well, and the app would stop working. The record should therefore apply to the garden's address only: a per-client rule in AdGuard Home or Pi-hole, or a router destination-NAT rule that matches the garden's source address on ports 80 and 8443. Removing the rule restores the original behaviour.
+Because the official mobile app shares the same hostname over HTTPS (`:443`), a router-wide DNS record blocks the official app while on LAN unless you scope the override per-client (AdGuard Home / Pi-hole / policy DNS) or run `bridge/` with `:443` passthrough.
 
-## Home Assistant integration
+## Exposed Home Assistant Entities (`v0.1.4`)
 
-A custom integration (HACS-installable) in `custom_components/opengarden/`, using local polling or push from the bridge's local API. Config flow: bridge address, optional token.
+Per connected garden (`unique_id` keyed by normalized MAC address):
 
-### Planned entities
-
-Per garden (one device per MAC):
-
-| Entity | Type | Source field |
+| Entity | Platform | Wire field (`plantStatus` / `plantConfig`) |
 |---|---|---|
-| Light | `light` (on/off, brightness) | `light.status`, `light.dimming` |
-| Light schedule on / off time | `time` | `light.cycle` |
-| Sunrise / sunset ramp duration | `number` (minutes) | `light.sunrise`, `light.sunset` |
-| Sunrise/sunset ramp enabled | `switch` | `light.sunriseSunsetEnabled` |
-| Vacation mode | `switch` | `light.vacationModeEnabled` |
-| Pump | `switch` | `pump.status` |
-| Pump minutes on / off | `number` | `pump.cycle` |
-| Pump test | `button` | `pump.performTest` |
-| Drain | `button` or `switch` | `pump.drain` |
-| Low-water safety mode | `switch` | `pump.pumpSafetyMode` |
-| Water level | `sensor` (low / medium / high) | `pump.waterLevel` |
-| Water needed | `binary_sensor` | `pump.shortage` |
-| Plant food needed | `binary_sensor` | `nutrition.shortage` |
-| Plant food days left | `sensor` | `nutrition.reminder` |
-| Plant food reminder | `switch` | `nutrition.reminderFlag` |
-| Days planted / days until harvest | `sensor` | `plant.daysPlanted`, `plant.totalDaysUntilHarvest` |
-| Connectivity | `binary_sensor` | `isOnline` |
-| Clock sync | `button` | `clock` |
-| Firmware version, IP address, SSID | diagnostic `sensor` | `version.*`, `network.*` |
+| Grow Light (on/off, brightness 1–100%) | `light` | `lightDimming`, `lightCycle`, `lightTemp` |
+| Pump Test | `switch` | `pumpTest: 1` / `pumpCycle` |
+| Sunrise & Sunset | `switch` | `sunFunStatus` (writes `sunFunSwitch: 1` idempotently) |
+| Vacation Mode | `switch` | `vacationMode` |
+| Audio Alerts | `switch` | `audioAlarmStat` + `audioAlarmCycleSet` + `audioAlarmCycle` |
+| Sunrise / Sunset Duration | `number` (min) | Paired `sunRise` + `sunSet` (`sunFunSwitch: 0`) |
+| Nutrient Cycle / Days Planted | `number` (d) | `nutriCycle`, `plantedDay` |
+| Pump On / Off Duration | `number` (min) | `pumpCycle` (`{on:04x}{off:04x}`) |
+| Light On / Off Time | `time` | `lightCycle` (`onHH onMM offHH offMM`) |
+| Audio Alerts Start / End | `time` | `audioAlarmCycle` + `audioAlarmCycleSet` + `audioAlarmStat` |
+| Plant Type | `select` | `plantedType` (`0..8`) |
+| Reset Plant Food | `button` | `nutriRemindDay` + `nutriStatus: 2` |
+| Snooze Low Water (4 h) | `button` | `pumpRemind4Hour: 1` |
+| Sync Clock | `button` | `clock` (`HHMMSS` local time) |
+| Water Level, Plant Food Reminder, Light Schedule, Pump Schedule, Garden Clock | `sensor` | `pumpLevel`/`pumpAlarmFlag`, `nutriRemindDay`, `lightCycle`, `pumpCycle`, `clock` |
+| Firmware, IP Address, Wi-Fi SSID (disabled by default) | diagnostic `sensor` | `swVersion`, `device_ip`, `bwConnectedSsid` |
+| Connected, Low Water, Add Plant Food, Pump Running | `binary_sensor` | WebSocket state, `pumpLevel`/`pumpAlarmFlag`, `nutriRemindDay`/`nutriAlarmFlag`/`nutriStatusFlag`, `pumpStat` |
+| Hydro Mode, Pump Safety Mode (read-only) | diagnostic `binary_sensor` | `pumpHydro`, `pumpSafetyMode` |
 
-Some entities depend on open questions in the protocol reference (for example the exact meaning of `light.status` versus `light.temporaryStatus`, and whether a Bounty Elite reports one zone or two).
-
-## Development phases
+## Development Phases
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Research | Document the phone-app API, state model, encodings and LAN frames; survey prior work | Done (see docs) |
-| 1a. Initial capture | Stand up a listener on port 80 and 8443 with a local CA, point the garden at it through DNS, and test CA acceptance and transport behaviour | Done — HTTP exchange and TLS enforcement verified; 32-byte header checksum (`intretech_crc32`) subsequently decoded |
-| 1b. Passthrough logging | Update `bridge/certs.py` and `bridge/server.py` with dynamic `intretech_crc32` header generation, compatible certificates, and optional passthrough diagnostic forwarding to `app5.aerogarden.com:8443` while recording bidirectional plaintext traffic under a temporary per-device rule | Ready to implement |
-| 2. Decode | Work out framing, authentication, state reports, and commands of the garden-to-cloud protocol from the Phase 1b logs | Next after Phase 1b |
-| 3. Standalone bridge | Replace passthrough forwarding with a local protocol handler, state model, local API, and persistence so the garden operates with zero external service dependency | Planned |
-| 4. Home Assistant | Custom integration (`custom_components/opengarden/`) with the entity set above; HACS packaging | Planned |
-| 5. Hardening | Documentation, container image, tests against recorded traffic, handling of multiple gardens and of firmware updates | Planned |
+| 0. Research | Document the phone-app REST API, state model, encodings, and prior work | **Done** |
+| 1a. Initial capture | Test CA exchange, TLS enforcement, and solve `intretech_crc32` 32-byte header | **Done** |
+| 1b. Passthrough logging | Capture live plaintext TLS/WebSocket traffic (`bridge/` passthrough) | **Done** |
+| 2. Protocol decode | Decode commands `0–7`, `plantStatus`, `plantConfig`, and verify locally | **Done** |
+| 3. Standalone bridge | Local WebSocket handler, dynamic CA packaging, stock-CA revert (`bridge/`) | **Done** |
+| 4. Home Assistant | Self-contained integration, HA Marketplace install, animated SVG card (`v0.1.4`) | **Done** |
+| 5. Firmware verification | Decompile `AeroGarden_KFW-V0.47.bin` (MT7682) to confirm volatile RAM CA, all 22 `plantConfig` keys, UART1 protocol, and rollback safety | **Done** |
 
-**Phase 1a result and unblocking.** In Phase 1a, the garden reached the bridge,
-fetched the CA over HTTP, accepted the original vendor CA bytes served back
-verbatim, and rejected a replacement CA lacking valid computed header fields.
-By cross-checking `CA-KFW-2041-DIGI-G2.bin`, `CA-MFW-2041-DIGI-G2.bin`, and the
-bundled BLE grow-light firmware image `assets/AeroGarden_HW-V9.0_SW-V0.02.bin`
-from the legacy app, both computed header fields were identified as a
-bit-by-bit right-shifting (LSB-first) CRC-32 with `init = 0`, `xorout = 0`, and
-polynomial `0x04C11DB7` (`intretech_crc32` — full details and verification in
-[protocol.md](protocol.md#the-header-checksum-algorithm-intretech_crc32)).
+## Safety & Rollback Principles
 
-**Updated next steps:**
-
-1. **Phase 1b (local CA + passthrough diagnostic logging):** Update `bridge/certs.py` (CRLF CA PEM `<= 1316` bytes, backdated validity window `2015-01-01`..`2038-01-15`, `BasicConstraints`, `KeyUsage`, `ExtendedKeyUsage`, `SubjectKeyIdentifier`, `AuthorityKeyIdentifier`) and `bridge/server.py` (dynamic `intretech_crc32` header wrapping, vendor-CA revert helper, and optional passthrough forwarding to `app5.aerogarden.com:8443` that logs bidirectional plaintext traffic). Enable a temporary, reversible per-device local DNS or router forwarding rule for the garden (`192.168.1.x`) while the phone app continues using the real service, then exercise normal operations (connect, heartbeat, light toggle/dimming, pump control, schedule changes).
-2. **Phase 2 & 3 (decode + standalone local bridge):** Document the captured application protocol in `docs/protocol.md` and replace passthrough forwarding with a fully local handler so the garden runs with no internet or cloud dependency.
-3. **Phase 4 (Home Assistant integration):** Connect `custom_components/opengarden/` to the local bridge API (with the documented cloud REST API in [protocol.md](protocol.md) remaining available as an independent option).
-4. **LAN port 8080 note:** Port 8080 was checked on a Bounty Elite: it accepts a TCP connection but returns nothing to `C5` frames or a plain read, so it is not a usable local interface for this model.
-
-## Safety principles
-
-- Do not send unknown or guessed bytes to a garden. Only replay documented frames or messages observed in real traffic.
-- Keep every network change reversible (a single DNS record).
-- The bridge never stores or logs the Wi-Fi password, account credentials or tokens.
+- **Volatile RAM CA only:** Firmware analysis (`FUN_08045f80`) proves downloaded CA certificates and `GetCA` metadata stay strictly in volatile BSS RAM — zero flash writes occur. Removing the `app5.aerogarden.com` DNS record and power-cycling the garden immediately restores factory DigiCert G2 trust.
+- **No firmware flashing required:** All stock touchscreen schedules, safety logic, and physical controls continue working unmodified.
+- **In-session revert option:** Enabling *Restore Stock Cloud CA (DigiCert G2)* in the integration options serves the original DigiCert Global Root G2 certificate at a bumped `versionCode` for reconnecting without an unplug.
+- **Privacy:** Local bridge/integration code never stores or logs cloud account passwords or tokens.
