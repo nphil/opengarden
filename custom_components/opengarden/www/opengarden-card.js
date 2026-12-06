@@ -7,7 +7,7 @@
  * and a full hardware controls dialog.
  */
 
-const CARD_VERSION = "0.1.1";
+const CARD_VERSION = "0.1.2";
 
 const SUFFIX_KEYS = [
   ["light", "grow_light", "growLight"],

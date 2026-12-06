@@ -7,7 +7,11 @@ from pathlib import Path
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STARTED,
+    EVENT_HOMEASSISTANT_STOP,
+    Platform,
+)
 from homeassistant.core import CoreState, Event, HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
@@ -56,24 +60,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         revert_stock_ca=bool(cfg.get(CONF_REVERT_STOCK_CA, False)),
     )
     await hub.async_start()
-    entry.runtime_data = hub
+    try:
+        entry.runtime_data = hub
 
-    dev_reg = dr.async_get(hass)
-    for dev_entry in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
-        for domain, ident in dev_entry.identifiers:
-            if domain == DOMAIN:
-                hub.seed_device(ident)
+        dev_reg = dr.async_get(hass)
+        for dev_entry in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+            for domain, ident in dev_entry.identifiers:
+                if domain == DOMAIN:
+                    hub.seed_device(ident)
 
-    async def _on_stop(_event: Event) -> None:
+        async def _on_stop(_event: Event) -> None:
+            await hub.async_stop()
+
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
+        )
+        entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await _async_register_card(hass)
+    except Exception:
         await hub.async_stop()
-
-    entry.async_on_unload(
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _on_stop)
-    )
-    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await _async_register_card(hass)
+        raise
     return True
 
 
