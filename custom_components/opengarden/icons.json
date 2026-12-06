@@ -1,0 +1,14 @@
+{
+  "entity": {
+    "light": {
+      "grow_light": {
+        "default": "mdi:ceiling-light-outline"
+      }
+    },
+    "switch": {
+      "pump_test": {
+        "default": "mdi:water-pump"
+      }
+    }
+  }
+}

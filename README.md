@@ -6,18 +6,25 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) are controlled today only 
 
 ## Status
 
-**Research phase.** Nothing here is ready to install yet.
+**Working local control (v0.1.0).** The Home Assistant custom integration (`custom_components/opengarden`) runs an in-process local CA endpoint (port `80`), TLS WebSocket server (port `8443`), full hardware entity suite, and an animated custom Lovelace card (`custom:opengarden-card`) with zero cloud dependency.
 
 | Area | State |
 |---|---|
-| Phone-app-to-cloud REST API (`v1/*`) | Documented, see [docs/protocol.md](docs/protocol.md) |
-| Device state model, enums, string encodings | Documented |
-| LAN TCP port 8080 frame format | Documented (two commands known) |
-| Wi-Fi provisioning (SoftAP) | Documented for older models |
-| Garden-to-cloud connection (TLS, port 8443, 2 s heartbeat) | Connection behaviour observed; the application protocol inside it is **not yet decoded** |
-| CA trust file over HTTP | Format and checksum decoded: 32-byte header (`intretech_crc32`) + PEM. Ready to package a local CA; see [docs/protocol.md](docs/protocol.md#ca-trust-file-format-and-phase-1-results) |
-| Local bridge server | Phase 1a captured HTTP behavior; Phase 1b planned next (dynamic CA header + passthrough diagnostic logging on port 8443) — see [docs/architecture.md](docs/architecture.md#development-phases) |
-| Home Assistant integration | Planned. Local bridge path is unblocked for protocol capture; the documented cloud REST API remains an independent option |
+| Home Assistant integration & custom card | **Working (`v0.1.0`)** — installable via HA Marketplace / HACS |
+| Garden-to-cloud TLS & WebSocket protocol | Decoded (`&*#S#*&{...}&*#E#*&`, commands `0–6`, `plantStatus` & `plantConfig`) |
+| CA trust file over HTTP (`intretech_crc32`) | Solved 5-for-5 and packaged dynamically with one-click Stock CA revert option |
+| Standalone Docker/Python bridge (`bridge/`) | Working (`passthrough`, `local`, `capture-local`, `stock-probe`, `revert`) |
+| Phone-app-to-cloud REST API (`v1/*`) | Documented in [docs/protocol.md](docs/protocol.md) |
+
+## Quick Setup (Home Assistant)
+
+1. **Install via Home Assistant Marketplace** (Settings → Marketplace → add custom repository `https://github.com/nphil/opengarden`, category **Integration**, then install and restart Home Assistant).
+2. **Add the OpenGarden integration** (Settings → Devices & Services → Add Integration → **OpenGarden**).
+   - If Home Assistant listens on port `80` (HA OS default since 2026.8), OpenGarden automatically registers `/api/Admin/GetCA` and `/api/Admin/GetFile` on HA's HTTP server. Otherwise it starts a standalone port-`80` listener (or you can run `bridge/` separately).
+3. **Point local DNS** for `app5.aerogarden.com` to your Home Assistant IP (per-client in AdGuard/Pi-hole, or router Local DNS), then power-cycle your AeroGarden or reconnect its Wi-Fi.
+4. **Add the card** (`type: custom:opengarden-card`, auto-registered at `/opengarden/opengarden-card.js`).
+
+> **Rollback:** To return a garden to AeroGarden's cloud at any time, enable **Restore Stock Cloud CA (DigiCert G2)** in OpenGarden's integration options, let the garden fetch the bumped `versionCode`, and remove your local DNS override.
 
 ## Supported hardware
 

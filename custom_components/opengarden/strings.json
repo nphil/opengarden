@@ -1,0 +1,35 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up OpenGarden",
+        "description": "Starts the local TLS WebSocket hub and CA certificate endpoint for AeroGarden Wi-Fi units. Point local DNS for app5.aerogarden.com to Home Assistant.",
+        "data": {
+          "tls_port": "TLS WebSocket port",
+          "http_mode": "CA HTTP endpoint mode",
+          "http_port": "CA HTTP port",
+          "version_code": "CA versionCode",
+          "revert_stock_ca": "Restore Stock Cloud CA (DigiCert G2)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "OpenGarden is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "OpenGarden options",
+        "description": "Adjust hub ports, CA versionCode, or enable Restore Stock Cloud CA to switch a garden back to the vendor DigiCert root.",
+        "data": {
+          "tls_port": "TLS WebSocket port",
+          "http_mode": "CA HTTP endpoint mode",
+          "http_port": "CA HTTP port",
+          "version_code": "CA versionCode",
+          "revert_stock_ca": "Restore Stock Cloud CA (DigiCert G2)"
+        }
+      }
+    }
+  }
+}

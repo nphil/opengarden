@@ -1,0 +1,13 @@
+{
+  "domain": "opengarden",
+  "name": "OpenGarden",
+  "codeowners": ["@nphil"],
+  "config_flow": true,
+  "dependencies": ["http", "lovelace"],
+  "documentation": "https://github.com/nphil/opengarden",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/nphil/opengarden/issues",
+  "requirements": ["cryptography>=41.0.0"],
+  "version": "0.1.0"
+}
