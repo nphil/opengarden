@@ -7,7 +7,7 @@
  * and a full hardware controls dialog.
  */
 
-const CARD_VERSION = "0.1.3";
+const CARD_VERSION = "0.1.4";
 
 const SUFFIX_KEYS = [
   ["light", "grow_light", "growLight"],
@@ -1195,7 +1195,10 @@ class OpenGardenCard extends HTMLElement {
     const days = this._state("daysPlanted")?.state;
     const plantType = this._state("plantType")?.state;
     const parts = [online ? "Online" : "Offline"];
-    if (days && days !== "unknown" && days !== "unavailable") parts.push(`Day ${days}`);
+    if (days && days !== "unknown" && days !== "unavailable") {
+      const n = Number(days);
+      parts.push(`Day ${Number.isFinite(n) ? Math.round(n) : days}`);
+    }
     if (plantType && plantType !== "unknown" && plantType !== "unavailable") parts.push(plantType);
 
     this._els.title.textContent = this._config.name || "AeroGarden";
@@ -1248,8 +1251,10 @@ class OpenGardenCard extends HTMLElement {
     const pumpSched = this._state("pumpSchedule")?.state;
     const schedPieces = [];
     if (lightSched && lightSched !== "unknown") schedPieces.push(`Lights ${lightSched}`);
-    if (pumpSched && pumpSched !== "unknown") schedPieces.push(`Pump ${pumpSched}`);
-    this._els.schedule.textContent = schedPieces.join("   ") || "Tap to adjust schedules";
+    if (pumpSched && pumpSched !== "unknown") {
+      schedPieces.push(schedPieces.length ? `pump ${pumpSched}` : `Pump ${pumpSched}`);
+    }
+    this._els.schedule.textContent = schedPieces.join(", ") || "Tap to adjust schedules";
   }
 }
 

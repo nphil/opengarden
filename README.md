@@ -23,7 +23,7 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) normally rely on the vendo
 
 | Area | State |
 |---|---|
-| Home Assistant integration & custom card | **Working (`v0.1.3`)** — installable via HA Marketplace / HACS |
+| Home Assistant integration & custom card | **Working (`v0.1.4`)** — installable via HA Marketplace / HACS |
 | Garden-to-cloud TLS & WebSocket protocol | Decoded (`&*#S#*&{...}&*#E#*&`, commands `0–7`, live `plantStatus` & `plantConfig`) |
 | CA trust file framing (`intretech_crc32`) | Decoded 5-for-5 and generated dynamically with one-click Stock CA revert |
 | Standalone Docker/Python bridge (`bridge/`) | Working (`local`, `passthrough`, `capture-local`, `stock-probe`, `revert`) |

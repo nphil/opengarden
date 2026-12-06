@@ -123,13 +123,12 @@ class OpenGardenIntNumber(OpenGardenEntity, NumberEntity):
         val = int(round(value))
         if self._spec.field in ("sunRise", "sunSet"):
             state = self.device.state
-            raw_sun = state.get("sunFunStatus")
             raw_sr = state.get("sunRise")
             raw_ss = state.get("sunSet")
             sunrise = val if self._spec.field == "sunRise" else (int(raw_sr) if raw_sr is not None else 30)
             sunset = val if self._spec.field == "sunSet" else (int(raw_ss) if raw_ss is not None else 30)
             payload = {
-                "sunFunSwitch": int(raw_sun) if raw_sun is not None else 1,
+                "sunFunSwitch": 0,
                 "sunRise": sunrise,
                 "sunSet": sunset,
             }

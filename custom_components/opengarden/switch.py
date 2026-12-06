@@ -101,13 +101,9 @@ class OpenGardenBoolSwitch(OpenGardenEntity, SwitchEntity):
     async def _set_value(self, val: int) -> None:
         state = self.device.state
         if self._spec.key == "sunrise_sunset":
-            raw_sr = state.get("sunRise")
-            raw_ss = state.get("sunSet")
-            payload: dict[str, Any] = {
-                "sunFunSwitch": val,
-                "sunRise": int(raw_sr) if raw_sr is not None else 30,
-                "sunSet": int(raw_ss) if raw_ss is not None else 30,
-            }
+            if bool(val) == self.is_on:
+                return
+            payload: dict[str, Any] = {"sunFunSwitch": 1}
         elif self._spec.key == "audio_alerts":
             raw_set = state.get("audioAlarmCycleSet")
             payload = {
