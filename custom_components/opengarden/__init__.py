@@ -9,6 +9,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import CoreState, Event, HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.event import async_call_later
 from homeassistant.loader import async_get_integration
 
@@ -56,6 +57,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     await hub.async_start()
     entry.runtime_data = hub
+
+    dev_reg = dr.async_get(hass)
+    for dev_entry in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        for domain, ident in dev_entry.identifiers:
+            if domain == DOMAIN:
+                hub.seed_device(ident)
 
     async def _on_stop(_event: Event) -> None:
         await hub.async_stop()

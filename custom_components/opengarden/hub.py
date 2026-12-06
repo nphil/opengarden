@@ -125,8 +125,8 @@ def _build_ssl_context(cert_path: Path, key_path: Path) -> ssl.SSLContext:
     ctx.set_ciphers(
         "AES128-SHA:AES256-SHA:AES128-SHA256:AES256-SHA256:DEFAULT:@SECLEVEL=0"
     )
-    # Intentionally allow TLS 1.0..1.2 because Intretech Wi-Fi firmware uses legacy RSA ciphers.
-    ctx.minimum_version = ssl.TLSVersion.TLSv1
+    # Match TLS 1.2 because Intretech Wi-Fi firmware connects with TLS 1.2 + RSA ciphers.
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.maximum_version = ssl.TLSVersion.TLSv1_2
     return ctx
 
@@ -283,30 +283,47 @@ class OpenGardenHub:
             self.revert_stock_ca,
         )
 
+    def seed_device(self, mac: str) -> None:
+        """Pre-register a previously known garden MAC before it reconnects."""
+        norm = mac.upper()
+        if norm not in self.devices:
+            self.devices[norm] = OpenGardenDevice(mac=norm)
+
     async def async_stop(self) -> None:
-        """Tear down listeners and connected garden sessions."""
+        """Tear down listeners and connected garden sessions without blocking."""
         domain_data = self.hass.data.get(DOMAIN)
         if domain_data and domain_data.get("active_hub") is self:
             domain_data["active_hub"] = None
 
-        for srv in (self._tls_server, self._http_server):
-            if srv is not None:
-                srv.close()
-                await srv.wait_closed()
-        self._tls_server = None
-        self._http_server = None
-
-        for task in list(self._active_tasks):
-            task.cancel()
-        if self._active_tasks:
-            await asyncio.gather(*self._active_tasks, return_exceptions=True)
-        self._active_tasks.clear()
+        servers = [s for s in (self._tls_server, self._http_server) if s is not None]
+        for srv in servers:
+            srv.close()
 
         for dev in self.devices.values():
             if dev.writer is not None:
                 dev.writer.close()
                 dev.writer = None
             dev.connected = False
+
+        tasks = list(self._active_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True), timeout=3.0
+                )
+            except TimeoutError:
+                pass
+        self._active_tasks.clear()
+
+        for srv in servers:
+            try:
+                await asyncio.wait_for(srv.wait_closed(), timeout=3.0)
+            except TimeoutError:
+                pass
+        self._tls_server = None
+        self._http_server = None
 
     async def async_send_control(self, mac: str, payload: dict[str, Any]) -> None:
         """Push a partial plantConfig command frame to a connected garden."""
@@ -410,7 +427,13 @@ class OpenGardenHub:
         try:
             await asyncio.wait_for(writer.start_tls(self._ssl_ctx), timeout=15)
         except (ssl.SSLError, OSError, asyncio.TimeoutError) as exc:
-            _LOGGER.warning("OpenGarden TLS handshake failed from %s: %r", peer, exc)
+            if isinstance(exc, ssl.SSLError) and "UNKNOWN_CA" in str(exc):
+                _LOGGER.info(
+                    "Garden at %s has not fetched local CA yet; waiting for GetCA",
+                    peer,
+                )
+            else:
+                _LOGGER.warning("OpenGarden TLS handshake failed from %s: %r", peer, exc)
             writer.close()
             return
 

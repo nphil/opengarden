@@ -419,17 +419,17 @@ downgrade it. The `GetCA` response specifies where the garden connects, and now�
 `intretech_crc32` solved—the bridge can package its own CA certificate for the
 port 8443 TLS handshake. **[OBS]**
 
-### Next step for a local bridge
+### Garden-to-cloud WebSocket application protocol (decoded)
 
-With the 32-byte CA header checksum decoded, the next step is Phase 1b: update
-the local bridge to compute `intretech_crc32` dynamically for its generated CA
-and add a passthrough diagnostic forwarding mode on port 8443 that terminates
-TLS locally and relays traffic to `app5.aerogarden.com:8443` while logging
-bidirectional plaintext bytes. Under a temporary per-device local DNS or router
-forwarding rule, the garden can remain online in the official app during a brief
-session while its connect, heartbeat, state report, and control frames are
-recorded for Phase 2 decoding. Once decoded, the bridge can run purely locally
-with no external service dependency.
+Once the port `8443` `TLSv1.2` handshake succeeds (`AES128-SHA`), the garden upgrades to RFC 6455 WebSocket (`GET / HTTP/1.1`, `x-ais-aerogarden:1`, `Sec-WebSocket-Protocol: chat`) and exchanges JSON payloads delimited by `&*#S#*&` and `&*#E#*&` (outbound client frames may carry a `MAC ` or `PULL ` prefix before `&*#S#*&`). **[OBS]**
+
+- **Keepalive:** WebSocket Ping (`0x89`) / Pong (`0x8A`) every 2 seconds, plus JSON `command: 5` heartbeats roughly every 45 seconds (`{"command":5,"airGuid":"AA:BB:CC:DD:EE:FF"}` → `{"command":5,"result":{"message":"airGuid_heartbeat"},...}`).
+- **Connect sequence:**
+  1. Server greets with `&*#S#*&{"command":0}&*#E#*&`.
+  2. Garden sends `command: 1` (auth) and `command: 2` (init pull with `routerMac`, `devRouterIP`), then `command: 6` (firmware version check for `SW`, `TU`, `KFW`).
+  3. Server replies `command: 1` (`"result":"authentication_right!"`), `command: 2`, and `command: 6` metadata (`fw_url: ""` suppresses OTA).
+- **State reports (`command: 3`, G→C every ~5 s and immediately after changes):** Carries `pullData.plantStatus` with hex-encoded schedules (`lightCycle` `onHH onMM offHH offMM`, `pumpCycle` `{on:04x}{off:04x}`, `clock` `HHMMSS`, `audioAlarmCycle` `startHH startMM endHH endMM`), `lightDimming` (0–100), `pumpStat`, `pumpLevel`, `nutriCycle`, `nutriRemindDay`, `plantedType`, `plantedDay`, `sunRise`, `sunSet`, `sunFunStatus`, `vacationMode`, `audioAlarmStat`, `pumpSafetyMode`, `pumpHydro`. Server replies `{"command":3}`.
+- **Control commands (`command: 2`, C→G):** Partial `plantConfig` JSON inside `{"command":2,"updateDate":"...","airGuid":"AA:BB:CC:DD:EE:FF","result":{"plantConfig":{"airGuid":"AA:BB:CC:DD:EE:FF","configID":1,"chooseGarden":0,...}}}`. Observed keys include `lightDimming` (`0` = off), `lightCycle` + `lightTemp` + `lightDimming`, `pumpTest: 1`, `pumpCycle` (stops pump test / sets interval), `plantedType`, `plantedDay`, `nutriCycle`, `nutriRemindDay`/`nutriStatus`/`nutriStatusFlag`, `sunFunStatus`/`sunFunSwitch`/`sunRise`/`sunSet`, `vacationMode`, `audioAlarmStat`/`audioAlarmCycle`/`audioAlarmCycleSet`, `pumpSafetyMode`, `pumpHydro`, and `clock`.
 
 ### Observed unit
 
