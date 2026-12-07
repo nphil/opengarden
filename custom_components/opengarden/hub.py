@@ -398,7 +398,10 @@ class OpenGardenHub:
     def _spawn_tls_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        task = self.hass.async_create_task(self._handle_tls_client(reader, writer))
+        # Long-lived client session: a background task is not startup work.
+        task = self.hass.async_create_background_task(
+            self._handle_tls_client(reader, writer), "opengarden_tls_client"
+        )
         self._active_tasks.add(task)
         task.add_done_callback(self._active_tasks.discard)
 
