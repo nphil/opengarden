@@ -19,8 +19,10 @@ from urllib.parse import parse_qs, urlsplit
 from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.util import dt as dt_util
 
 from .certs import STOCK_DIGICERT_G2_PEM, ensure_certificates, wrap_ca_pem
 from .const import (
@@ -33,6 +35,9 @@ from .const import (
     HTTP_MODE_STANDALONE,
     SIGNAL_DEVICE_NEW,
     SIGNAL_DEVICE_UPDATE,
+    clock_drift_seconds,
+    decode_clock,
+    encode_clock,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -40,6 +45,13 @@ _LOGGER = logging.getLogger(__name__)
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _PROTO_START = "&*#S#*&"
 _PROTO_END = "&*#E#*&"
+
+_CLOCK_DRIFT_THRESHOLD_S = 60
+_CLOCK_RETRY_INTERVAL_S = 15.0
+_CLOCK_BACKOFF_INTERVAL_S = 600.0
+_CLOCK_MAX_FAST_ATTEMPTS = 3
+_DAILY_SYNC_HOUR = 3
+_DAILY_SYNC_MINUTE = 5
 
 
 @dataclass
@@ -53,6 +65,8 @@ class OpenGardenDevice:
     router_mac: str = ""
     state: dict[str, Any] = field(default_factory=dict)
     last_nonzero_dimming: int = 100
+    last_clock_sync: float = 0.0
+    clock_sync_attempts: int = 0
     writer: asyncio.StreamWriter | None = None
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -196,6 +210,7 @@ class OpenGardenHub:
         self._tls_server: asyncio.Server | None = None
         self._http_server: asyncio.Server | None = None
         self._active_tasks: set[asyncio.Task[Any]] = set()
+        self._unsub_daily_sync: CALLBACK_TYPE | None = None
 
         self.devices: dict[str, OpenGardenDevice] = {}
         self.using_ha_http = False
@@ -276,6 +291,14 @@ class OpenGardenHub:
         self._tls_server = await asyncio.start_server(
             self._spawn_tls_client, "0.0.0.0", self.tls_port
         )
+        # 03:05 local time runs once daily even across 02:00 DST shifts.
+        self._unsub_daily_sync = async_track_time_change(
+            self.hass,
+            self._async_daily_clock_sync,
+            hour=_DAILY_SYNC_HOUR,
+            minute=_DAILY_SYNC_MINUTE,
+            second=0,
+        )
         _LOGGER.info(
             "OpenGarden TLS WebSocket hub listening on port %s (versionCode=%s, revert_stock=%s)",
             self.tls_port,
@@ -291,6 +314,10 @@ class OpenGardenHub:
 
     async def async_stop(self) -> None:
         """Tear down listeners and connected garden sessions without blocking."""
+        if self._unsub_daily_sync is not None:
+            self._unsub_daily_sync()
+            self._unsub_daily_sync = None
+
         domain_data = self.hass.data.get(DOMAIN)
         if domain_data and domain_data.get("active_hub") is self:
             domain_data["active_hub"] = None
@@ -343,6 +370,79 @@ class OpenGardenHub:
             "result": {"plantConfig": plant_config},
         }
         await self._send_ws_frame(dev.writer, 0x1, _wrap_proto(msg), dev.write_lock)
+
+    async def async_sync_clock(self, mac: str) -> datetime:
+        """Sync a connected garden's RTC clock to Home Assistant's local time."""
+        now = dt_util.now()
+        await self.async_send_control(
+            mac, {"clock": encode_clock(now.hour, now.minute, now.second)}
+        )
+        if dev := self.devices.get(mac.upper()):
+            dev.last_clock_sync = time.monotonic()
+        return now
+
+    async def _async_maybe_auto_sync_clock(
+        self,
+        dev: OpenGardenDevice,
+        writer: asyncio.StreamWriter,
+        *,
+        force: bool,
+    ) -> None:
+        """Auto-sync clock on connect or when reported clock drifts past threshold."""
+        if dev.writer is not writer or not dev.connected:
+            return
+
+        now = dt_util.now()
+        raw_clock = dev.state.get("clock")
+        drift = clock_drift_seconds(raw_clock, now)
+
+        if not force:
+            if drift is None or drift <= _CLOCK_DRIFT_THRESHOLD_S:
+                dev.clock_sync_attempts = 0
+                return
+            elapsed = time.monotonic() - dev.last_clock_sync
+            cooldown = (
+                _CLOCK_RETRY_INTERVAL_S
+                if dev.clock_sync_attempts < _CLOCK_MAX_FAST_ATTEMPTS
+                else _CLOCK_BACKOFF_INTERVAL_S
+            )
+            if elapsed < cooldown:
+                return
+
+        reason = "connect" if force else f"drift {drift}s"
+        dev.clock_sync_attempts += 1
+        synced_at = await self.async_sync_clock(dev.mac)
+        _LOGGER.info(
+            "OpenGarden auto-synced clock for %s (%s): %s -> %02d:%02d:%02d",
+            dev.mac,
+            reason,
+            decode_clock(raw_clock) or "unknown",
+            synced_at.hour,
+            synced_at.minute,
+            synced_at.second,
+        )
+
+    async def _async_daily_clock_sync(self, _now: datetime) -> None:
+        """Sync the RTC clock of every connected garden once per day."""
+        for dev in list(self.devices.values()):
+            if not dev.connected or dev.writer is None:
+                continue
+            raw_clock = dev.state.get("clock")
+            try:
+                synced_at = await self.async_sync_clock(dev.mac)
+            except (OSError, RuntimeError) as exc:
+                _LOGGER.debug(
+                    "OpenGarden daily clock sync skipped for %s: %s", dev.mac, exc
+                )
+                continue
+            _LOGGER.info(
+                "OpenGarden auto-synced clock for %s (daily): %s -> %02d:%02d:%02d",
+                dev.mac,
+                decode_clock(raw_clock) or "unknown",
+                synced_at.hour,
+                synced_at.minute,
+                synced_at.second,
+            )
 
     async def _handle_standalone_http(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -427,6 +527,7 @@ class OpenGardenHub:
         assert self._ssl_ctx is not None
         peer = writer.get_extra_info("peername")
         mac: str | None = None
+        needs_connect_sync = True
         try:
             await asyncio.wait_for(writer.start_tls(self._ssl_ctx), timeout=15)
         except (ssl.SSLError, OSError, asyncio.TimeoutError) as exc:
@@ -501,14 +602,20 @@ class OpenGardenHub:
                     if is_new:
                         self.devices[mac] = OpenGardenDevice(mac=mac)
                     dev = self.devices[mac]
+                    old_writer = dev.writer
                     dev.connected = True
                     dev.last_seen = time.time()
+                    dev.clock_sync_attempts = 0
+                    dev.last_clock_sync = 0.0
                     dev.router_mac = str(pull.get("routerMac") or dev.router_mac)
                     dev.device_ip = str(
                         pull.get("devRouterIP")
                         or (peer[0] if isinstance(peer, tuple) and peer else dev.device_ip)
                     )
                     dev.writer = writer
+                    if old_writer is not None and old_writer is not writer:
+                        old_writer.close()
+                    needs_connect_sync = True
 
                     await self._send_ws_frame(
                         writer,
@@ -603,6 +710,12 @@ class OpenGardenHub:
                             dev.last_nonzero_dimming = dim
                         async_dispatcher_send(self.hass, f"{SIGNAL_DEVICE_UPDATE}_{mac}")
                     await self._send_ws_frame(writer, 0x1, _wrap_proto({"command": 3}), lock)
+                    if isinstance(ps, dict) and dev:
+                        force_sync = needs_connect_sync
+                        needs_connect_sync = False
+                        await self._async_maybe_auto_sync_clock(
+                            dev, writer, force=force_sync
+                        )
 
                 elif cmd == 5:
                     if dev:

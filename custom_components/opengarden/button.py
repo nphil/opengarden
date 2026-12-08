@@ -7,9 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util import dt as dt_util
 
-from .const import encode_clock
 from .entity import OpenGardenEntity, register_platform_devices
 from .hub import OpenGardenHub
 
@@ -76,7 +74,4 @@ class OpenGardenSyncClockButton(OpenGardenEntity, ButtonEntity):
         super().__init__(hub, mac, "sync_clock")
 
     async def async_press(self) -> None:
-        now = dt_util.now()
-        await self.hub.async_send_control(
-            self.mac, {"clock": encode_clock(now.hour, now.minute, now.second)}
-        )
+        await self.hub.async_sync_clock(self.mac)

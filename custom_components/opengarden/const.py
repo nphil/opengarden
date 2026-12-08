@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 DOMAIN = "opengarden"
 HOSTNAME = "app5.aerogarden.com"
 
@@ -98,6 +100,18 @@ def decode_clock(hex_str: str | None) -> str | None:
 def encode_clock(hour: int, minute: int, second: int) -> str:
     """Encode hour, minute, second into 6-char hex clock."""
     return f"{hour:02x}{minute:02x}{second:02x}"
+
+
+def clock_drift_seconds(hex_str: str | None, now: datetime) -> int | None:
+    """Return shortest circular distance in seconds between garden clock and local time."""
+    parsed = decode_clock(hex_str)
+    if parsed is None:
+        return None
+    hh, mm, ss = (int(part) for part in parsed.split(":"))
+    garden_sec = hh * 3600 + mm * 60 + ss
+    local_sec = now.hour * 3600 + now.minute * 60 + now.second
+    diff = abs(garden_sec - local_sec)
+    return min(diff, 86400 - diff)
 
 
 def decode_audio_cycle(hex_str: str | None) -> tuple[tuple[int, int], tuple[int, int]] | None:
