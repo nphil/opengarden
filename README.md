@@ -23,7 +23,7 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) normally rely on the vendo
 
 | Area | State |
 |---|---|
-| Home Assistant integration & custom card | **Working (`v0.1.6`)** — installable via HA Marketplace / HACS |
+| Home Assistant integration & custom card | **Working (`v0.1.7`)** — installable via HA Marketplace / HACS |
 | Garden-to-cloud TLS & WebSocket protocol | Decoded (`&*#S#*&{...}&*#E#*&`, commands `0–7`, live `plantStatus` & `plantConfig`) |
 | CA trust file framing (`intretech_crc32`) | Decoded 5-for-5 and generated dynamically with one-click Stock CA revert |
 | Standalone Docker/Python bridge (`bridge/`) | Working (`local`, `passthrough`, `capture-local`, `stock-probe`, `revert`) |
@@ -74,7 +74,7 @@ name: Bounty Elite # optional
 
 Features:
 - Architectural side-elevation SVG of the Bounty Elite with a live brightness light cone, subtly swaying canopy when lit, low-water indicator, and animated water waves, bubbles, and root droplets while the pump runs (respecting `prefers-reduced-motion`).
-- Theme-aware light/dark styling, smooth brightness slider, pump test toggle, nutrient reset action, and a built-in controls dialog exposing every hardware setting.
+- Theme-aware light/dark styling, unified grow-light and water-pump switches, separated safe plant-food & low-water actions, stage-aware hydroponic care tips & botanical tidbits for all 9 plant types, and a responsive mobile-sheet controls dialog.
 
 ---
 
