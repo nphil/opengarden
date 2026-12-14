@@ -44,14 +44,14 @@ app5.aerogarden.com  ->  192.168.1.x   (Home Assistant or standalone bridge)
 
 Because the official mobile app shares the same hostname over HTTPS (`:443`), a router-wide DNS record blocks the official app while on LAN unless you scope the override per-client (AdGuard Home / Pi-hole / policy DNS) or run `bridge/` with `:443` passthrough.
 
-## Exposed Home Assistant Entities (`v0.1.4`)
+## Exposed Home Assistant Entities (`v0.1.8`)
 
 Per connected garden (`unique_id` keyed by normalized MAC address):
 
 | Entity | Platform | Wire field (`plantStatus` / `plantConfig`) |
 |---|---|---|
 | Grow Light (on/off, brightness 1–100%) | `light` | `lightDimming`, `lightCycle`, `lightTemp` |
-| Pump Test | `switch` | `pumpTest: 1` / `pumpCycle` |
+| Pump Test (shown as **Water pump** on the card) | `switch` | reads `pumpStat`; on = `pumpTest: 1`, off = re-send current `pumpCycle` |
 | Sunrise & Sunset | `switch` | `sunFunStatus` (writes `sunFunSwitch: 1` idempotently) |
 | Vacation Mode | `switch` | `vacationMode` |
 | Audio Alerts | `switch` | `audioAlarmStat` + `audioAlarmCycleSet` + `audioAlarmCycle` |
@@ -63,11 +63,45 @@ Per connected garden (`unique_id` keyed by normalized MAC address):
 | Plant Type | `select` | `plantedType` (`0..8`) |
 | Reset Plant Food | `button` | `nutriRemindDay` + `nutriStatus: 2` |
 | Snooze Low Water (4 h) | `button` | `pumpRemind4Hour: 1` |
-| Sync Clock | `button` | `clock` (`HHMMSS` local time) |
+| Sync Clock | `button` | `clock` (`HHMMSS` local time); same code path as the automatic sync below |
 | Water Level, Plant Food Reminder, Light Schedule, Pump Schedule, Garden Clock | `sensor` | `pumpLevel`/`pumpAlarmFlag`, `nutriRemindDay`, `lightCycle`, `pumpCycle`, `clock` |
 | Firmware, IP Address, Wi-Fi SSID (disabled by default) | diagnostic `sensor` | `swVersion`, `device_ip`, `bwConnectedSsid` |
 | Connected, Low Water, Add Plant Food, Pump Running | `binary_sensor` | WebSocket state, `pumpLevel`/`pumpAlarmFlag`, `nutriRemindDay`/`nutriAlarmFlag`/`nutriStatusFlag`, `pumpStat` |
 | Hydro Mode, Pump Safety Mode (read-only) | diagnostic `binary_sensor` | `pumpHydro`, `pumpSafetyMode` |
+
+### Availability
+
+Every entity except **Connected** is `unavailable` unless the garden is connected **and** has sent at least one `plantStatus` in the current session. A new session (`command: 1`) discards the previous session's readings, so for the ~5 s until the first report nothing stale or made-up is shown (before `v0.1.8` an empty state read as "Low Water" and "Add Plant Food" for a few seconds after every Home Assistant restart). **Connected** is always available and shows the socket state.
+
+## Automatic Clock Sync (`hub.py`, since `v0.1.6`)
+
+The garden has no battery-backed clock and no time server once it is local: after any power loss it boots at `00:00:00`, and its light schedule runs off that clock. The hub therefore keeps the clock right by itself; there is no option, automation or helper entity for it. All three paths call `OpenGardenHub.async_sync_clock()`, which pushes `plantConfig.clock` = Home Assistant's local time (`dt_util.now()`).
+
+| Trigger | Rule |
+|---|---|
+| **New session** | The first `plantStatus` after every `command: 1` forces a sync (the MCU ignores a clock sent before it reports). The garden can reboot and reconnect in ~17 s, well inside the 90 s read timeout of the old socket, so `binary_sensor.*_connected` may never turn `off`; that is why this lives in the hub and not in an automation. The superseded socket is closed when the new one authenticates. |
+| **Drift watchdog** | Every `plantStatus` (~5 s) compares the reported clock with local time using circular 24 h distance (`clock_drift_seconds`, so 23:59:59 vs 00:00:02 is 3 s). More than 60 s off: sync again, at most 3 attempts 15 s apart, then one per 10 min. The counter resets as soon as the clock reads right. Covers a dropped frame, an MCU-only reset and DST changes. |
+| **Daily** | 03:05 local time (`async_track_time_change`, after the 02:00 DST switch), for every connected garden. Removes quartz drift (~6 s/day measured). Unsubscribed in `async_stop`. |
+
+Each automatic sync logs one `INFO` line: `OpenGarden auto-synced clock for <MAC> (connect | drift Ns | daily): <old> -> <new>`.
+
+## Dashboard Card (`www/opengarden-card.js`)
+
+One zero-dependency ES module, served from `/opengarden/opengarden-card.js` and registered as a storage-mode Lovelace resource with `?v=<manifest version>` (bumping the manifest version is what refreshes browsers). It finds the garden's entities by itself from the device; nothing is stored outside Home Assistant.
+
+- **Grow light** and **Water pump** rows are real switches (`light.*_grow_light`, `switch.*_pump_test`). They are enabled only while `binary_sensor.*_connected` is `on` and the target entity has a usable state (a button entity only has to be not `unavailable`); the pump row's status comes from `pumpStat`.
+- **What the pump switch does:** on starts the firmware's pump test run; off re-sends the current pump schedule, which ends a test run. The garden keeps running its own on/off cycle (`number.*_pump_on_duration` / `*_pump_off_duration`) either way. There is no wire command that holds the pump off permanently; whether "off" also cuts short a *scheduled* run is not verified.
+- **Care bar:** water level with **Snooze 4h** (only while low water is active) and plant food with **Log fed** (`button.*_reset_plant_food`, restarts the nutrient countdown; "Logged" appears only after Home Assistant accepted the call). With no usable reading it says so instead of "ok".
+- **Tips strip:** built-in (offline) care tips per plant type and growth stage, taken from `select.*_plant_type` and `number.*_days_planted`, with plant trivia mixed in. With an unknown plant age it shows age-independent tips and no stage label. Rotation pauses on hover, keyboard focus, hidden tab, off-screen card, offline garden and `prefers-reduced-motion`.
+- **Layout:** container queries, usable from 320 px wide; the settings dialog becomes a full-height sheet at 680 px and below. Optional `settings_hash` / `schedule_hash` open Bubble Card popups instead of the built-in dialog.
+
+Preview without Home Assistant: load the module in a plain HTML page, call `setConfig({})` and assign a fake `hass` object with the states above.
+
+## Known Limits
+
+- **Farm 12/24 (two zones on one MAC):** state is kept per MAC, so the left and right zones (`chooseGarden` 0/1) would overwrite each other. Untested hardware.
+- `sensor.*_garden_clock` changes on every report (~5 s) and is recorded each time; exclude it from the recorder if history size matters.
+- Auto clock sync cannot be switched off and always uses Home Assistant's time zone.
 
 ## Development Phases
 
@@ -78,7 +112,7 @@ Per connected garden (`unique_id` keyed by normalized MAC address):
 | 1b. Passthrough logging | Capture live plaintext TLS/WebSocket traffic (`bridge/` passthrough) | **Done** |
 | 2. Protocol decode | Decode commands `0–7`, `plantStatus`, `plantConfig`, and verify locally | **Done** |
 | 3. Standalone bridge | Local WebSocket handler, dynamic CA packaging, stock-CA revert (`bridge/`) | **Done** |
-| 4. Home Assistant | Self-contained integration, HA Marketplace install, animated SVG card (`v0.1.4`) | **Done** |
+| 4. Home Assistant | Self-contained integration, HA Marketplace install, animated SVG card (`v0.1.4`), automatic clock sync (`v0.1.6`), pump switch and care tips on the card (`v0.1.7`) | **Done** |
 | 5. Firmware verification | Decompile `AeroGarden_KFW-V0.47.bin` (MT7682) to confirm volatile RAM CA, all 22 `plantConfig` keys, UART1 protocol, and rollback safety | **Done** |
 
 ## Safety & Rollback Principles

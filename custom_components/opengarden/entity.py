@@ -32,8 +32,10 @@ class OpenGardenEntity(Entity):
 
     @property
     def available(self) -> bool:
+        # Connected but no plantStatus yet (the first ~5 s after HA starts or the
+        # garden reboots): report unavailable, never made-up "low water" defaults.
         dev = self.hub.devices.get(self.mac)
-        return bool(dev and dev.connected)
+        return bool(dev and dev.connected and dev.state)
 
     @property
     def device_info(self) -> DeviceInfo:

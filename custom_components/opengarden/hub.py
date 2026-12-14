@@ -596,6 +596,8 @@ class OpenGardenHub:
                 msg_mac = str(msg.get("airGuid") or mac or "").upper()
 
                 if cmd == 1:
+                    if not msg_mac:
+                        continue
                     mac = msg_mac
                     pull = msg.get("pullData") or {}
                     is_new = mac not in self.devices
@@ -604,6 +606,9 @@ class OpenGardenHub:
                     dev = self.devices[mac]
                     old_writer = dev.writer
                     dev.connected = True
+                    # A new session usually means the garden rebooted: what it
+                    # reported before is stale until its first plantStatus.
+                    dev.state = {}
                     dev.last_seen = time.time()
                     dev.clock_sync_attempts = 0
                     dev.last_clock_sync = 0.0

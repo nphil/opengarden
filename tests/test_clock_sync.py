@@ -93,6 +93,69 @@ class ClockDriftMathTests(unittest.TestCase):
         self.assertIsNone(clock_drift_seconds("180000", t_after))  # 0x18 == 24 invalid hour
 
 
+class AvailabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_entities_unavailable_until_first_plant_status(self):
+        """A fresh session must not report made-up or pre-reboot readings."""
+        from custom_components.opengarden.binary_sensor import (
+            _BINARY_SENSORS,
+            OpenGardenConnectedSensor,
+            OpenGardenStateBinarySensor,
+        )
+
+        mac = "AABBCCDDEEFF"
+        with tempfile.TemporaryDirectory() as config_dir:
+            hass = HomeAssistant(config_dir)
+            hub = OpenGardenHub(
+                hass, tls_port=0, http_mode="disabled", http_port=0,
+                version_code=1, revert_stock_ca=False,
+            )
+            hub._ssl_ctx = MagicMock()
+            hub.devices[mac] = OpenGardenDevice(
+                mac=mac, state={"pumpLevel": 1, "lightDimming": 80}
+            )
+            low_water = OpenGardenStateBinarySensor(hub, mac, _BINARY_SENSORS[0])
+            connected = OpenGardenConnectedSensor(hub, mac)
+            seen: list[tuple[bool, bool, bool]] = []
+
+            reader = asyncio.StreamReader()
+            reader.feed_data(
+                b"GET / HTTP/1.1\r\n"
+                b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+            reader.feed_data(_client_frame({"command": 1, "airGuid": mac, "pullData": {}}))
+            reader.feed_data(_client_frame({"command": 5, "airGuid": mac}))
+            reader.feed_data(
+                _client_frame(
+                    {
+                        "command": 3,
+                        "airGuid": mac,
+                        "pullData": {"plantStatus": {"pumpLevel": 1, "clock": "0b252e"}},
+                    }
+                )
+            )
+            reader.feed_data(_client_frame({"command": 5, "airGuid": mac}))
+            reader.feed_eof()
+
+            real_send = hub._send_ws_frame
+
+            async def _spy(writer, opcode, payload, lock=None):
+                if b"airGuid_heartbeat" in payload:
+                    seen.append((connected.is_on, low_water.available, bool(hub.devices[mac].state)))
+                await real_send(writer, opcode, payload, lock)
+
+            hub._send_ws_frame = _spy  # type: ignore[method-assign]
+            with patch(
+                "custom_components.opengarden.hub.dt_util.now",
+                return_value=datetime(2026, 12, 7, 11, 37, 46, tzinfo=timezone.utc),
+            ):
+                await hub._handle_tls_client(reader, _FakeWriter())
+
+            # Before the first plantStatus: connected, but no readings offered.
+            # After it: available with the fresh reading.
+            self.assertEqual(seen, [(True, False, False), (True, True, True)])
+            self.assertFalse(low_water.is_on)
+
+
 class ClockAutoSyncTests(unittest.IsolatedAsyncioTestCase):
     async def test_connect_and_brief_outage_reconnect_sync_immediately(self):
         """Even if a pre-outage socket has not timed out yet, a fresh WS session syncs."""

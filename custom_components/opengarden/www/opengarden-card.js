@@ -7,7 +7,7 @@
  * layout across phone/tablet/desktop, and a mobile-sheet controls dialog.
  */
 
-const CARD_VERSION = "0.1.7";
+const CARD_VERSION = "0.1.8";
 
 const SUFFIX_KEYS = [
   ["light", "grow_light", "growLight"],
@@ -402,24 +402,29 @@ const HYDRO_GUIDES = {
 
 function getTipsForCrop(plantType, daysPlanted) {
   const guide = HYDRO_GUIDES[plantType] || HYDRO_GUIDES.Custom;
-  const dayNum = Number.isFinite(daysPlanted) && daysPlanted >= 0 ? daysPlanted : 0;
-  const stage =
-    guide.stages.find((s) => dayNum <= s.maxDay) || guide.stages[guide.stages.length - 1];
+  // daysPlanted null/non-finite = unknown age: no stage label, tips from every stage
+  const ageKnown = Number.isFinite(daysPlanted) && daysPlanted >= 0;
+  const stage = ageKnown
+    ? guide.stages.find((s) => daysPlanted <= s.maxDay) || guide.stages[guide.stages.length - 1]
+    : null;
+  const careTips = stage ? stage.tips : guide.stages.flatMap((s) => s.tips);
+  const badge = stage ? stage.label : "Care tip";
 
-  // Interleave occasional botanical tidbits so care advice stays primary
+  // Interleave botanical tidbits so care advice stays primary; every tidbit
+  // is shown once per rotation (extras are appended after the care tips)
   const items = [];
   const tidbits = guide.tidbits || [];
   let tidbitIdx = 0;
-  stage.tips.forEach((text, i) => {
-    items.push({ kind: "care", badge: stage.label, text });
+  careTips.forEach((text, i) => {
+    items.push({ kind: "care", badge, text });
     if ((i + 1) % 2 === 0 && tidbitIdx < tidbits.length) {
       items.push({ kind: "tidbit", badge: "Plant tidbit", text: tidbits[tidbitIdx++] });
     }
   });
-  if (tidbitIdx === 0 && tidbits.length > 0) {
-    items.push({ kind: "tidbit", badge: "Plant tidbit", text: tidbits[0] });
+  while (tidbitIdx < tidbits.length) {
+    items.push({ kind: "tidbit", badge: "Plant tidbit", text: tidbits[tidbitIdx++] });
   }
-  return { stageLabel: stage.label, items };
+  return { stageLabel: stage ? stage.label : null, items };
 }
 
 function escapeHtml(value) {
@@ -1090,6 +1095,7 @@ ha-card {
 
 .og-care-item[data-tone="hydro"] .og-care-dot { background: var(--og-hydro); }
 .og-care-item[data-tone="warn"] .og-care-dot { background: var(--og-warn); }
+.og-care-item[data-tone="unknown"] .og-care-dot { background: var(--secondary-text-color); opacity: 0.6; }
 
 .og-care-text {
   font-size: 12.5px;
@@ -1127,6 +1133,11 @@ ha-card {
 
 .og-pill-action:hover {
   background: color-mix(in srgb, var(--primary-text-color) 12%, transparent);
+}
+
+.og-pill-action:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .og-pill-action:active {
@@ -1637,6 +1648,11 @@ class OpenGardenCard extends HTMLElement {
     this._tipSwapTimer = null;
     this._tipPaused = false;
     this._tipHover = false;
+    this._tipFocus = false;
+    this._tipOffscreen = false;
+    this._tipOffline = false;
+    this._tipObserver = null;
+    this._dlgSwitches = [];
     this._foodConfirmTimer = null;
     this._onVisChange = () => {
       this._syncTipTimer();
@@ -1667,14 +1683,36 @@ class OpenGardenCard extends HTMLElement {
 
   connectedCallback() {
     document.addEventListener("visibilitychange", this._onVisChange);
-    if (this._built) this._syncTipTimer();
+    if (this._built) {
+      this._observeTips();
+      this._syncTipTimer();
+    }
   }
 
   disconnectedCallback() {
     document.removeEventListener("visibilitychange", this._onVisChange);
     this._stopTipTimer();
+    this._tipObserver?.disconnect();
+    this._tipObserver = null;
     clearTimeout(this._tipSwapTimer);
     clearTimeout(this._foodConfirmTimer);
+    this._resetFoodLabel();
+  }
+
+  _resetFoodLabel() {
+    if (!this._els) return;
+    this._els.foodBtn.dataset.confirmed = "false";
+    this._els.foodBtn.textContent = "Log fed";
+  }
+
+  _observeTips() {
+    if (this._tipObserver || !this._els?.tipsWrap || typeof IntersectionObserver === "undefined") return;
+    this._tipObserver = new IntersectionObserver((entries) => {
+      const last = entries[entries.length - 1];
+      this._tipOffscreen = !last.isIntersecting;
+      this._syncTipTimer();
+    });
+    this._tipObserver.observe(this._els.tipsWrap);
   }
 
   _buildDom() {
@@ -1900,17 +1938,21 @@ class OpenGardenCard extends HTMLElement {
     this._els.pumpSwitch.addEventListener("click", () => this._togglePump());
 
     // Water snooze & plant food reset
-    this._els.snoozeBtn.addEventListener("click", () => this._pressButton("snoozeLowWater"));
+    this._els.snoozeBtn.addEventListener("click", () => this._pressButton("snoozeLowWater")?.catch(() => {}));
     this._els.foodBtn.addEventListener("click", () => {
-      this._pressButton("resetPlantFood");
-      this._els.foodBtn.dataset.confirmed = "true";
-      this._els.foodBtn.textContent = "Logged";
-      clearTimeout(this._foodConfirmTimer);
-      this._foodConfirmTimer = setTimeout(() => {
-        if (!this._els) return;
-        this._els.foodBtn.dataset.confirmed = "false";
-        this._els.foodBtn.textContent = "Log fed";
-      }, 2200);
+      if (this._els.foodBtn.disabled) return;
+      const pending = this._pressButton("resetPlantFood");
+      if (!pending) return;
+      Promise.resolve(pending).then(
+        () => {
+          if (!this._els) return;
+          this._els.foodBtn.dataset.confirmed = "true";
+          this._els.foodBtn.textContent = "Logged";
+          clearTimeout(this._foodConfirmTimer);
+          this._foodConfirmTimer = setTimeout(() => this._resetFoodLabel(), 2200);
+        },
+        () => {}
+      );
     });
 
     // Settings & schedule triggers with keyboard support
@@ -1934,6 +1976,16 @@ class OpenGardenCard extends HTMLElement {
       this._tipHover = false;
       this._syncTipTimer();
     });
+    this._els.tipsWrap.addEventListener("focusin", () => {
+      this._tipFocus = true;
+      this._syncTipTimer();
+    });
+    this._els.tipsWrap.addEventListener("focusout", (e) => {
+      if (e.relatedTarget && this._els.tipsWrap.contains(e.relatedTarget)) return;
+      this._tipFocus = false;
+      this._syncTipTimer();
+    });
+    this._observeTips();
 
     root.querySelector(".og-dlg-close").addEventListener("click", () => this._els.dialog.close());
     this._els.dialog.addEventListener("click", (e) => {
@@ -1964,6 +2016,9 @@ class OpenGardenCard extends HTMLElement {
     const shouldPause =
       this._tipHover ||
       this._tipPaused ||
+      this._tipFocus ||
+      this._tipOffscreen ||
+      this._tipOffline ||
       document.hidden ||
       this._tips.length <= 1 ||
       this._prefersReducedMotion();
@@ -1980,6 +2035,7 @@ class OpenGardenCard extends HTMLElement {
 
   _renderTip(animate) {
     if (!this._els || !this._tips.length) return;
+    clearTimeout(this._tipSwapTimer);
     const item = this._tips[this._tipIndex % this._tips.length];
     const applyContent = () => {
       this._els.tipsWrap.dataset.kind = item.kind;
@@ -2021,10 +2077,12 @@ class OpenGardenCard extends HTMLElement {
 
   _updateTips(plantType, daysPlanted) {
     const crop = plantType && plantType !== "unknown" && plantType !== "unavailable" ? plantType : "Custom";
-    const parsedDay = Number(daysPlanted);
-    const dayBucket = Number.isFinite(parsedDay) ? Math.floor(parsedDay) : 0;
-    const { stageLabel, items } = getTipsForCrop(crop, dayBucket);
-    const key = `${crop}:${stageLabel}`;
+    const raw = typeof daysPlanted === "string" ? daysPlanted.trim() : daysPlanted;
+    const parsedDay = raw === "" || raw == null ? NaN : Number(raw);
+    const ageKnown = Number.isFinite(parsedDay);
+    const dayBucket = ageKnown ? Math.floor(parsedDay) : 0;
+    const { stageLabel, items } = getTipsForCrop(crop, ageKnown ? dayBucket : null);
+    const key = `${crop}:${stageLabel || ""}`;
     if (key === this._tipKey) return;
 
     this._tipKey = key;
@@ -2040,16 +2098,25 @@ class OpenGardenCard extends HTMLElement {
     return eid ? this._hass?.states?.[eid] : undefined;
   }
 
+  _usable(key) {
+    const s = this._state(key)?.state;
+    return s !== undefined && s !== "unavailable" && s !== "unknown";
+  }
+
+  _canControl(key) {
+    return this._state("connected")?.state === "on" && this._usable(key);
+  }
+
   _toggleLight() {
     const eid = this._map?.growLight;
-    if (!eid || !this._hass) return;
+    if (!eid || !this._hass || !this._canControl("growLight")) return;
     const isOn = this._state("growLight")?.state === "on";
     this._hass.callService("light", isOn ? "turn_off" : "turn_on", { entity_id: eid });
   }
 
   _setLightBrightness(pct) {
     const eid = this._map?.growLight;
-    if (!eid || !this._hass) return;
+    if (!eid || !this._hass || !this._canControl("growLight")) return;
     if (pct <= 0) {
       this._hass.callService("light", "turn_off", { entity_id: eid });
     } else {
@@ -2062,16 +2129,28 @@ class OpenGardenCard extends HTMLElement {
 
   _togglePump() {
     const eid = this._map?.pumpTest;
-    if (!eid || !this._hass) return;
+    if (!eid || !this._hass || !this._canControl("pumpTest")) return;
     const isOn =
       this._state("pumpRunning")?.state === "on" || this._state("pumpTest")?.state === "on";
     this._hass.callService("switch", isOn ? "turn_off" : "turn_on", { entity_id: eid });
   }
 
+  // A button entity reads "unknown" until its first press, so only "unavailable" blocks it.
+  _pressable(key) {
+    const s = this._state(key)?.state;
+    return this._state("connected")?.state === "on" && s !== undefined && s !== "unavailable";
+  }
+
   _pressButton(key) {
     const eid = this._map?.[key];
-    if (!eid || !this._hass) return;
-    this._hass.callService("button", "press", { entity_id: eid });
+    if (!eid || !this._hass || !this._pressable(key)) return undefined;
+    return Promise.resolve(this._hass.callService("button", "press", { entity_id: eid }));
+  }
+
+  _syncDialogSwitches() {
+    for (const { btn, key } of this._dlgSwitches || []) {
+      btn.setAttribute("aria-checked", String(this._state(key)?.state === "on"));
+    }
   }
 
   _openHash(hash) {
@@ -2118,6 +2197,7 @@ class OpenGardenCard extends HTMLElement {
   _populateDialog() {
     const body = this._els.dlgBody;
     body.innerHTML = "";
+    this._dlgSwitches = [];
     const addGroup = (title) => {
       const grp = document.createElement("div");
       grp.className = "og-dlg-group";
@@ -2211,15 +2291,16 @@ class OpenGardenCard extends HTMLElement {
       btn.setAttribute("role", "switch");
       btn.setAttribute("aria-label", label);
       btn.dataset.accent = accent;
-      let isOn = st.state === "on";
-      btn.setAttribute("aria-checked", String(isOn));
+      const curOn = () => this._state(key)?.state === "on";
+      btn.setAttribute("aria-checked", String(curOn()));
       btn.addEventListener("click", () => {
-        isOn = !isOn;
-        btn.setAttribute("aria-checked", String(isOn));
-        this._hass.callService("switch", isOn ? "turn_on" : "turn_off", {
+        const next = !curOn();
+        btn.setAttribute("aria-checked", String(next));
+        this._hass.callService("switch", next ? "turn_on" : "turn_off", {
           entity_id: st.entity_id,
         });
       });
+      this._dlgSwitches.push({ btn, key });
       row.appendChild(btn);
       grp.appendChild(row);
     };
@@ -2234,7 +2315,7 @@ class OpenGardenCard extends HTMLElement {
       btn.type = "button";
       btn.className = "og-pill-action";
       btn.textContent = actionText;
-      btn.addEventListener("click", () => this._pressButton(key));
+      btn.addEventListener("click", () => this._pressButton(key)?.catch(() => {}));
       row.appendChild(btn);
       grp.appendChild(row);
     };
@@ -2290,7 +2371,8 @@ class OpenGardenCard extends HTMLElement {
     this._els.basinBody.setAttribute("fill", bodyGrad);
     this._els.basinBody.setAttribute("stroke", rim);
 
-    const online = this._state("connected")?.state !== "off";
+    const online = this._state("connected")?.state === "on";
+    const canAct = (key) => online && this._usable(key);
     const days = this._state("daysPlanted")?.state;
     const plantType = this._state("plantType")?.state;
     const parts = [online ? "Online" : "Offline"];
@@ -2310,8 +2392,8 @@ class OpenGardenCard extends HTMLElement {
     const bri = Number(lightState?.attributes?.brightness ?? (lightOn ? 255 : 0));
     const livePct = lightOn ? Math.max(1, Math.round((bri * 100) / 255)) : 0;
     this._applyLightVisuals(this._dragging && this._dragPct !== null ? this._dragPct : livePct);
-    this._els.lightSwitch.disabled = !online;
-    this._els.slider.disabled = !online;
+    this._els.lightSwitch.disabled = !canAct("growLight");
+    this._els.slider.disabled = !canAct("growLight");
 
     // Water pump state
     const pumpRunning =
@@ -2320,7 +2402,7 @@ class OpenGardenCard extends HTMLElement {
     this._els.stage.dataset.pump = pumpRunning ? "on" : "off";
     this._els.pumpCard.dataset.active = pumpRunning ? "pump" : "off";
     this._els.pumpSwitch.setAttribute("aria-checked", String(pumpRunning));
-    this._els.pumpSwitch.disabled = !online;
+    this._els.pumpSwitch.disabled = !canAct("pumpTest");
     const pumpBase = pumpRunning ? "Running" : "Off";
     this._els.pumpState.textContent =
       pumpSched && pumpSched !== "unknown" && pumpSched !== "unavailable"
@@ -2330,8 +2412,9 @@ class OpenGardenCard extends HTMLElement {
     // Water status & conditional snooze
     const lowWater =
       this._state("lowWater")?.state === "on" || this._state("waterLevel")?.state === "low";
-    this._els.waterItem.dataset.tone = lowWater ? "warn" : "hydro";
-    this._els.waterText.textContent = lowWater ? "Low water" : "Water ok";
+    const waterKnown = this._usable("lowWater") || this._usable("waterLevel");
+    this._els.waterItem.dataset.tone = lowWater ? "warn" : waterKnown ? "hydro" : "unknown";
+    this._els.waterText.textContent = lowWater ? "Low water" : waterKnown ? "Water ok" : "Water unavailable";
     this._els.snoozeBtn.hidden = !lowWater;
     this._els.waterFill.setAttribute("fill", lowWater ? "url(#og-water-low)" : "url(#og-water-ok)");
     this._els.waterFill.setAttribute("y", lowWater ? "238" : "218");
@@ -2342,12 +2425,17 @@ class OpenGardenCard extends HTMLElement {
     // Plant food status & reset
     const addFood = this._state("addPlantFood")?.state === "on";
     const foodDays = this._state("plantFoodReminder")?.state;
-    this._els.foodItem.dataset.tone = addFood ? "warn" : "ok";
+    const foodDaysOk = this._usable("plantFoodReminder");
+    const foodAlarmOk = this._usable("addPlantFood");
+    this._els.foodItem.dataset.tone = addFood ? "warn" : foodAlarmOk || foodDaysOk ? "ok" : "unknown";
     this._els.foodText.textContent = addFood
       ? "Add plant food"
-      : foodDays && foodDays !== "unknown" && foodDays !== "unavailable"
+      : foodDaysOk
         ? `Feed in ${foodDays} d`
-        : "Plant food ok";
+        : foodAlarmOk
+          ? "Plant food ok"
+          : "Plant food unavailable";
+    this._els.foodBtn.disabled = !this._pressable("resetPlantFood");
 
     // Hardware status LED
     this._els.statusLed.setAttribute(
@@ -2367,7 +2455,12 @@ class OpenGardenCard extends HTMLElement {
     this._els.scheduleText.textContent = schedPieces.join(", ") || "Tap to adjust schedules";
 
     // Stage-aware hydroponic tips & tidbits
+    if (this._tipOffline === online) {
+      this._tipOffline = !online;
+      this._syncTipTimer();
+    }
     this._updateTips(plantType, days);
+    if (this._els.dialog.open) this._syncDialogSwitches();
   }
 }
 

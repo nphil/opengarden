@@ -23,7 +23,7 @@ AeroGarden Wi-Fi gardens (Bounty Elite and relatives) normally rely on the vendo
 
 | Area | State |
 |---|---|
-| Home Assistant integration & custom card | **Working (`v0.1.7`)** — installable via HA Marketplace / HACS |
+| Home Assistant integration & custom card | **Working (`v0.1.8`)** — installable via HA Marketplace / HACS |
 | Garden-to-cloud TLS & WebSocket protocol | Decoded (`&*#S#*&{...}&*#E#*&`, commands `0–7`, live `plantStatus` & `plantConfig`) |
 | CA trust file framing (`intretech_crc32`) | Decoded 5-for-5 and generated dynamically with one-click Stock CA revert |
 | Standalone Docker/Python bridge (`bridge/`) | Working (`local`, `passthrough`, `capture-local`, `stock-probe`, `revert`) |
@@ -102,7 +102,8 @@ Because the garden stores the downloaded CA certificate and WebSocket endpoint *
 ## Documentation & Project Structure
 
 - [docs/protocol.md](docs/protocol.md): Cloud REST API, decoded WebSocket protocol, `intretech_crc32` framing, LAN port `8080`, SoftAP provisioning, and BLE notes.
-- [docs/architecture.md](docs/architecture.md): Bridge and Home Assistant design.
+- [docs/architecture.md](docs/architecture.md): Bridge and Home Assistant design, entity availability, automatic clock sync, dashboard card behaviour, known limits.
+- [AGENTS.md](AGENTS.md): Map for contributors and coding agents (layout, tests, release steps, rules).
 - [docs/research.md](docs/research.md): Company/cloud history and prior community work.
 
 ```text
@@ -112,6 +113,7 @@ opengarden/
     opengarden/              Self-contained Home Assistant integration + brand/ + www/opengarden-card.js
   bridge/                    Optional standalone Docker/Python bridge & capture/passthrough tool
   docs/                      Protocol, architecture, and research documentation
+  tests/                     Hub unit tests (clock sync, availability, lifecycle)
 ```
 
 ## Credits & Disclaimer
