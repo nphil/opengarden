@@ -83,7 +83,7 @@ The garden has no battery-backed clock and no time server once it is local: afte
 | **Drift watchdog** | Every `plantStatus` (~5 s) compares the reported clock with local time using circular 24 h distance (`clock_drift_seconds`, so 23:59:59 vs 00:00:02 is 3 s). More than 60 s off: sync again, at most 3 attempts 15 s apart, then one per 10 min. The counter resets as soon as the clock reads right. Covers a dropped frame, an MCU-only reset and DST changes. |
 | **Daily** | 03:05 local time (`async_track_time_change`, after the 02:00 DST switch), for every connected garden. Removes quartz drift (~6 s/day measured). Unsubscribed in `async_stop`. |
 
-Each automatic sync logs one `INFO` line: `OpenGarden auto-synced clock for <MAC> (connect | drift Ns | daily): <old> -> <new>`.
+Each automatic sync logs one `INFO` line: `OpenGarden auto-synced clock for <MAC> (connect | drift Ns | daily): <old> -> <new>`. Home Assistant's default log level hides it; to see it set `logger: logs: custom_components.opengarden: info`. Otherwise check `sensor.*_garden_clock` against local time (within one ~5 s report).
 
 ## Dashboard Card (`www/opengarden-card.js`)
 
