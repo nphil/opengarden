@@ -33,6 +33,8 @@ running Home Assistant.
 
 ## Release and install
 
+1. Bump `version` in `custom_components/opengarden/manifest.json` (the card's browser cache key),
+   `CARD_VERSION` at the top of `www/opengarden-card.js`, and the version shown in `README.md`.
 2. Commit, push to `main`, and publish a GitHub release tagged `vX.Y.Z` on `nphil/opengarden`.
 3. In Home Assistant: Settings > Marketplace > OpenGarden > update.
 4. Card-only changes are live after a browser refresh. **Python changes need a Home Assistant
