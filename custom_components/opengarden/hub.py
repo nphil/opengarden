@@ -20,7 +20,6 @@ from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
@@ -79,10 +78,6 @@ class OpenGardenDevice:
     pump_on: bool = False
     pump_test_sent: float = 0.0
     pump_task: asyncio.Task[None] | None = None
-
-    @property
-    def low_water(self) -> bool:
-        return bool(self.state) and int(self.state.get("pumpLevel") or 0) == 0
 
     @property
     def pump_finishing(self) -> bool:
@@ -402,8 +397,6 @@ class OpenGardenHub:
         if not on:
             self._release_pump(dev)
             return
-        if dev.low_water:
-            raise HomeAssistantError("Water is low: refill the garden before running the pump")
         await self._async_pump_test(dev)
         dev.pump_on = True
         if dev.pump_task is None or dev.pump_task.done():
@@ -423,9 +416,6 @@ class OpenGardenHub:
             await asyncio.sleep(_PUMP_KEEPALIVE_S)
             if not dev.pump_on:
                 return
-            if dev.low_water:
-                _LOGGER.warning("OpenGarden %s: water is low, switching the pump off", dev.mac)
-                break
             try:
                 await self._async_pump_test(dev)
             except (OSError, RuntimeError) as exc:

@@ -1,11 +1,10 @@
-"""Manual pump hold: on keeps re-sending test runs until off, low water or disconnect."""
+"""Manual pump hold: on keeps re-sending test runs until off or disconnect."""
 import asyncio
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.opengarden import hub as hub_mod
 from custom_components.opengarden.hub import OpenGardenDevice, OpenGardenHub
@@ -65,18 +64,13 @@ class PumpHold(unittest.IsolatedAsyncioTestCase):
         self.dev.pump_test_sent -= hub_mod.PUMP_TEST_RUN_S
         self.assertFalse(self.dev.pump_finishing)
 
-    async def test_low_water_refuses_on_and_releases_hold(self):
+    async def test_low_water_flag_does_not_block_the_switch(self):
+        # The garden's float can report low for days while its firmware still pumps.
         self.dev.state["pumpLevel"] = 0
-        with self.assertRaises(HomeAssistantError):
-            await self.hub.async_set_pump(MAC, True)
-        self.assertEqual(self.sent, [])
-
-        self.dev.state["pumpLevel"] = 1
         await self.hub.async_set_pump(MAC, True)
-        self.dev.state["pumpLevel"] = 0
-        await asyncio.sleep(0.05)
-        self.assertFalse(self.dev.pump_on)
-        self.assertIsNone(self.dev.pump_task)
+        await asyncio.sleep(0.03)
+        self.assertTrue(self.dev.pump_on)
+        self.assertGreaterEqual(len(self.sent), 2)
 
     async def test_disconnect_releases_hold(self):
         await self.hub.async_set_pump(MAC, True)

@@ -7,7 +7,7 @@
  * layout across phone/tablet/desktop, and a mobile-sheet controls dialog.
  */
 
-const CARD_VERSION = "0.1.9";
+const CARD_VERSION = "0.1.10";
 
 const SUFFIX_KEYS = [
   ["light", "grow_light", "growLight"],
