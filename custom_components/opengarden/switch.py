@@ -56,32 +56,36 @@ async def async_setup_entry(
 ) -> None:
     """Set up OpenGarden switch entities."""
     def _factory(hub: OpenGardenHub, mac: str) -> list[OpenGardenEntity]:
-        entities: list[OpenGardenEntity] = [OpenGardenPumpTestSwitch(hub, mac)]
+        entities: list[OpenGardenEntity] = [OpenGardenPumpSwitch(hub, mac)]
         entities.extend(OpenGardenBoolSwitch(hub, mac, spec) for spec in _SWITCHES)
         return entities
 
     register_platform_devices(hass, entry, async_add_entities, _factory)
 
 
-class OpenGardenPumpTestSwitch(OpenGardenEntity, SwitchEntity):
-    """Switch to run or stop the pump test cycle."""
+class OpenGardenPumpSwitch(OpenGardenEntity, SwitchEntity):
+    """Manual water pump: on runs the pump until switched off; the schedule is separate."""
 
-    _attr_name = "Pump Test"
+    _attr_name = "Water Pump"
     _attr_icon = "mdi:water-pump"
 
     def __init__(self, hub: OpenGardenHub, mac: str) -> None:
+        # Unique id kept from the old "Pump Test" switch so the entity id survives.
         super().__init__(hub, mac, "pump_test")
 
     @property
     def is_on(self) -> bool:
-        return int(self.device.state.get("pumpStat") or 0) == 1
+        return self.device.pump_on
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"finishing_run": self.device.pump_finishing}
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self.hub.async_send_control(self.mac, {"pumpTest": 1})
+        await self.hub.async_set_pump(self.mac, True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        pump_cycle = str(self.device.state.get("pumpCycle") or "00050019")
-        await self.hub.async_send_control(self.mac, {"pumpCycle": pump_cycle})
+        await self.hub.async_set_pump(self.mac, False)
 
 
 class OpenGardenBoolSwitch(OpenGardenEntity, SwitchEntity):

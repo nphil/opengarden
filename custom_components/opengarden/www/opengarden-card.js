@@ -7,7 +7,7 @@
  * layout across phone/tablet/desktop, and a mobile-sheet controls dialog.
  */
 
-const CARD_VERSION = "0.1.8";
+const CARD_VERSION = "0.1.9";
 
 const SUFFIX_KEYS = [
   ["light", "grow_light", "growLight"],
@@ -2130,8 +2130,7 @@ class OpenGardenCard extends HTMLElement {
   _togglePump() {
     const eid = this._map?.pumpTest;
     if (!eid || !this._hass || !this._canControl("pumpTest")) return;
-    const isOn =
-      this._state("pumpRunning")?.state === "on" || this._state("pumpTest")?.state === "on";
+    const isOn = this._state("pumpTest")?.state === "on";
     this._hass.callService("switch", isOn ? "turn_off" : "turn_on", { entity_id: eid });
   }
 
@@ -2396,14 +2395,22 @@ class OpenGardenCard extends HTMLElement {
     this._els.slider.disabled = !canAct("growLight");
 
     // Water pump state
-    const pumpRunning =
-      this._state("pumpRunning")?.state === "on" || this._state("pumpTest")?.state === "on";
+    // The switch is the manual pump only; scheduled runs show via pumpRunning.
+    const pumpManual = this._state("pumpTest")?.state === "on";
+    const pumpRunning = pumpManual || this._state("pumpRunning")?.state === "on";
+    const pumpFinishing = !pumpManual && this._state("pumpTest")?.attributes?.finishing_run === true;
     const pumpSched = this._state("pumpSchedule")?.state;
     this._els.stage.dataset.pump = pumpRunning ? "on" : "off";
     this._els.pumpCard.dataset.active = pumpRunning ? "pump" : "off";
-    this._els.pumpSwitch.setAttribute("aria-checked", String(pumpRunning));
+    this._els.pumpSwitch.setAttribute("aria-checked", String(pumpManual));
     this._els.pumpSwitch.disabled = !canAct("pumpTest");
-    const pumpBase = pumpRunning ? "Running" : "Off";
+    const pumpBase = pumpManual
+      ? "On"
+      : pumpFinishing && pumpRunning
+        ? "Stopping"
+        : pumpRunning
+          ? "Running on schedule"
+          : "Off";
     this._els.pumpState.textContent =
       pumpSched && pumpSched !== "unknown" && pumpSched !== "unavailable"
         ? `${pumpBase}, ${pumpSched}`

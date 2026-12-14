@@ -19,7 +19,8 @@ from urllib.parse import parse_qs, urlsplit
 from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.util import dt as dt_util
@@ -53,6 +54,12 @@ _CLOCK_MAX_FAST_ATTEMPTS = 3
 _DAILY_SYNC_HOUR = 3
 _DAILY_SYNC_MINUTE = 5
 
+# The garden's only pump command is a test run ({"pumpTest": 1}) that stops by
+# itself about 60 s later; sending it again restarts that timer (measured live).
+# A held "on" re-sends it before the run ends.
+PUMP_TEST_RUN_S = 65.0
+_PUMP_KEEPALIVE_S = 40.0
+
 
 @dataclass
 class OpenGardenDevice:
@@ -69,6 +76,22 @@ class OpenGardenDevice:
     clock_sync_attempts: int = 0
     writer: asyncio.StreamWriter | None = None
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    pump_on: bool = False
+    pump_test_sent: float = 0.0
+    pump_task: asyncio.Task[None] | None = None
+
+    @property
+    def low_water(self) -> bool:
+        return bool(self.state) and int(self.state.get("pumpLevel") or 0) == 0
+
+    @property
+    def pump_finishing(self) -> bool:
+        """Manual pump was switched off but its last test run has not timed out."""
+        return (
+            not self.pump_on
+            and int(self.state.get("pumpStat") or 0) == 1
+            and time.monotonic() - self.pump_test_sent < PUMP_TEST_RUN_S
+        )
 
 
 def _ws_accept(key: str) -> str:
@@ -371,6 +394,54 @@ class OpenGardenHub:
         }
         await self._send_ws_frame(dev.writer, 0x1, _wrap_proto(msg), dev.write_lock)
 
+    async def async_set_pump(self, mac: str, on: bool) -> None:
+        """Hold the pump on (re-sending test runs) or release it, schedule untouched."""
+        dev = self.devices.get(mac.upper())
+        if dev is None:
+            raise RuntimeError(f"OpenGarden device {mac} is not connected")
+        if not on:
+            self._release_pump(dev)
+            return
+        if dev.low_water:
+            raise HomeAssistantError("Water is low: refill the garden before running the pump")
+        await self._async_pump_test(dev)
+        dev.pump_on = True
+        if dev.pump_task is None or dev.pump_task.done():
+            dev.pump_task = self.hass.async_create_background_task(
+                self._async_pump_keepalive(dev), "opengarden_pump_keepalive"
+            )
+            self._active_tasks.add(dev.pump_task)
+            dev.pump_task.add_done_callback(self._active_tasks.discard)
+        async_dispatcher_send(self.hass, f"{SIGNAL_DEVICE_UPDATE}_{dev.mac}")
+
+    async def _async_pump_test(self, dev: OpenGardenDevice) -> None:
+        await self.async_send_control(dev.mac, {"pumpTest": 1})
+        dev.pump_test_sent = time.monotonic()
+
+    async def _async_pump_keepalive(self, dev: OpenGardenDevice) -> None:
+        while True:
+            await asyncio.sleep(_PUMP_KEEPALIVE_S)
+            if not dev.pump_on:
+                return
+            if dev.low_water:
+                _LOGGER.warning("OpenGarden %s: water is low, switching the pump off", dev.mac)
+                break
+            try:
+                await self._async_pump_test(dev)
+            except (OSError, RuntimeError) as exc:
+                _LOGGER.debug("OpenGarden %s: pump keepalive stopped: %s", dev.mac, exc)
+                break
+        self._release_pump(dev)
+
+    @callback
+    def _release_pump(self, dev: OpenGardenDevice) -> None:
+        if dev.pump_task is not None and dev.pump_task is not asyncio.current_task():
+            dev.pump_task.cancel()
+        dev.pump_task = None
+        if dev.pump_on:
+            dev.pump_on = False
+            async_dispatcher_send(self.hass, f"{SIGNAL_DEVICE_UPDATE}_{dev.mac}")
+
     async def async_sync_clock(self, mac: str) -> datetime:
         """Sync a connected garden's RTC clock to Home Assistant's local time."""
         now = dt_util.now()
@@ -611,6 +682,7 @@ class OpenGardenHub:
                     dev.state = {}
                     dev.last_seen = time.time()
                     dev.clock_sync_attempts = 0
+                    self._release_pump(dev)
                     dev.last_clock_sync = 0.0
                     dev.router_mac = str(pull.get("routerMac") or dev.router_mac)
                     dev.device_ip = str(
@@ -748,6 +820,7 @@ class OpenGardenHub:
             _LOGGER.debug("OpenGarden session %s ended: %r", mac or peer, exc)
         finally:
             if mac and (dev := self.devices.get(mac)) and dev.writer is writer:
+                self._release_pump(dev)
                 dev.connected = False
                 dev.writer = None
                 async_dispatcher_send(self.hass, f"{SIGNAL_DEVICE_UPDATE}_{mac}")

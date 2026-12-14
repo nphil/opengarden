@@ -51,7 +51,7 @@ Per connected garden (`unique_id` keyed by normalized MAC address):
 | Entity | Platform | Wire field (`plantStatus` / `plantConfig`) |
 |---|---|---|
 | Grow Light (on/off, brightness 1–100%) | `light` | `lightDimming`, `lightCycle`, `lightTemp` |
-| Pump Test (shown as **Water pump** on the card) | `switch` | reads `pumpStat`; on = `pumpTest: 1`, off = re-send current `pumpCycle` |
+| Water Pump (`switch.*_pump_test`, unique id kept from the old Pump Test) | `switch` | manual hold kept by the hub, not `pumpStat`; on = `pumpTest: 1` re-sent every 40 s; off = stop re-sending; attribute `finishing_run` |
 | Sunrise & Sunset | `switch` | `sunFunStatus` (writes `sunFunSwitch: 1` idempotently) |
 | Vacation Mode | `switch` | `vacationMode` |
 | Audio Alerts | `switch` | `audioAlarmStat` + `audioAlarmCycleSet` + `audioAlarmCycle` |
@@ -89,8 +89,8 @@ Each automatic sync logs one `INFO` line: `OpenGarden auto-synced clock for <MAC
 
 One zero-dependency ES module, served from `/opengarden/opengarden-card.js` and registered as a storage-mode Lovelace resource with `?v=<manifest version>` (bumping the manifest version is what refreshes browsers). It finds the garden's entities by itself from the device; nothing is stored outside Home Assistant.
 
-- **Grow light** and **Water pump** rows are real switches (`light.*_grow_light`, `switch.*_pump_test`). They are enabled only while `binary_sensor.*_connected` is `on` and the target entity has a usable state (a button entity only has to be not `unavailable`); the pump row's status comes from `pumpStat`.
-- **What the pump switch does:** on starts the firmware's pump test run; off re-sends the current pump schedule, which ends a test run. The garden keeps running its own on/off cycle (`number.*_pump_on_duration` / `*_pump_off_duration`) either way. There is no wire command that holds the pump off permanently; whether "off" also cuts short a *scheduled* run is not verified.
+- **Grow light** and **Water pump** rows are real switches (`light.*_grow_light`, `switch.*_pump_test`). They are enabled only while `binary_sensor.*_connected` is `on` and the target entity has a usable state (a button entity only has to be not `unavailable`); the pump switch shows only the manual pump; the status text adds "Running on schedule" (from `binary_sensor.*_pump_running`) and "Stopping" (attribute `finishing_run`).
+- **What the pump switch does:** a plain manual on/off, separate from the schedule. The firmware has no "pump on" or "pump off" command, only a test run (`pumpTest: 1`) that stops by itself about 60 s later; sending it again restarts that 60 s (measured live). So on sends a test run and the hub re-sends it every 40 s while the switch is on; off stops re-sending, and the pump stops when the last run ends (up to about a minute; the card says "Stopping"). Measured: neither re-sending nor changing `pumpCycle` ends a test run early, so there is no instant stop. The switch turns itself off when the garden disconnects, when Home Assistant restarts, and when water is low (turning it on with low water is refused). The garden keeps its own schedule (`number.*_pump_on_duration` / `*_pump_off_duration`) either way, and the switch cannot stop a scheduled run.
 - **Care bar:** water level with **Snooze 4h** (only while low water is active) and plant food with **Log fed** (`button.*_reset_plant_food`, restarts the nutrient countdown; "Logged" appears only after Home Assistant accepted the call). With no usable reading it says so instead of "ok".
 - **Tips strip:** built-in (offline) care tips per plant type and growth stage, taken from `select.*_plant_type` and `number.*_days_planted`, with plant trivia mixed in. With an unknown plant age it shows age-independent tips and no stage label. Rotation pauses on hover, keyboard focus, hidden tab, off-screen card, offline garden and `prefers-reduced-motion`.
 - **Layout:** container queries, usable from 320 px wide; the settings dialog becomes a full-height sheet at 680 px and below. Optional `settings_hash` / `schedule_hash` open Bubble Card popups instead of the built-in dialog.
@@ -112,7 +112,7 @@ Preview without Home Assistant: load the module in a plain HTML page, call `setC
 | 1b. Passthrough logging | Capture live plaintext TLS/WebSocket traffic (`bridge/` passthrough) | **Done** |
 | 2. Protocol decode | Decode commands `0–7`, `plantStatus`, `plantConfig`, and verify locally | **Done** |
 | 3. Standalone bridge | Local WebSocket handler, dynamic CA packaging, stock-CA revert (`bridge/`) | **Done** |
-| 4. Home Assistant | Self-contained integration, HA Marketplace install, animated SVG card (`v0.1.4`), automatic clock sync (`v0.1.6`), pump switch and care tips on the card (`v0.1.7`) | **Done** |
+| 4. Home Assistant | Self-contained integration, HA Marketplace install, animated SVG card (`v0.1.4`), automatic clock sync (`v0.1.6`), pump switch and care tips on the card (`v0.1.7`), manual pump hold (`v0.1.9`) | **Done** |
 | 5. Firmware verification | Decompile `AeroGarden_KFW-V0.47.bin` (MT7682) to confirm volatile RAM CA, all 22 `plantConfig` keys, UART1 protocol, and rollback safety | **Done** |
 
 ## Safety & Rollback Principles
