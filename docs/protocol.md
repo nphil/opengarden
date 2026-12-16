@@ -407,11 +407,15 @@ Static analysis of `AeroGarden_KFW-V0.47.bin` (351,523 bytes; MediaTek `mt7682_h
 
 | Offset | Length | Contents |
 |---|---|---|
-| `0x0000` | 156 B (`0x9C`) | MediaTek `MMM\0` FOTA header (version `1`, header size `0x9C`, flash load address `0x08012000`, compressed size `0x00055C73` / `351,347` B, uncompressed target `0x00086000`) |
+| `0x0000` | 136 B (`0x88`) | MediaTek `MMM\0` FOTA header (version `1`, header size `0x9C`, flash load address `0x08012000`, compressed size `0x00055C73` / `351,347` B, uncompressed target `0x00086000`) |
+| `0x0088` | 20 B (`0x14`) | SHA-1 digest of the preceding header bytes (`raw[0x00:0x88]`) |
 | `0x009C` | 351,347 B | Standard unencrypted LZMA stream (`5d 00 40 00 ...`), decompressing to 548,160 B raw ARM Cortex-M4 Thumb-2 code + `.rodata` + `.data` init image |
 | `0x55D0F` | 20 B (`0x14`) | Trailing SHA-1 digest of the compressed LZMA payload (`raw[0x9C:-20]`) |
 
-Note that `Tudan` UI assets and `Formal` (`SW`) MCU firmware are **not** inside `KFW` — the Wi-Fi chip streams them as 1 KB chunks to the main controller MCU over UART1 (`0x1c` / `0x2c`). Because `command: 6` returns `fw_url: ""` for `Formal` and `Tudan` on live units, `SW`/`TU` binaries were not available from the cloud endpoint. **[OBS][FW]**
+Decompilation of the OTA downloader (`FUN_08045400`), FOTA trigger (`FUN_08042d60`), and UART chunk sender (`FUN_080453cc` / `FUN_080452c4`) confirms how all three OTA targets behave: **[FW]**
+
+- **Single-slot MT7682 FOTA (no A/B rollback):** `Kfw` images are written to a staging buffer at flash offset `0x98000` (max `0x96000` / 600 KiB), then `fota_trigger_update` erases `0xEE000`, writes trigger magic `0x004D4D4D` at `0xEEE00`, and reboots (`0x41`). The bootloader decompresses the LZMA payload in place over the single active CM4 slot (`0x12000–0x98000`, 536 KiB). Integrity is checked by the two SHA-1 digests (no cryptographic signature), and there is no automatic fallback slot if a flashed Wi-Fi image fails to boot or connect.
+- **`SW` and `TU` passthrough streaming:** `Tudan` UI assets and `Formal` (`SW`) MCU firmware are **not** inside `KFW`. The Wi-Fi chip buffers downloads in `0x98000` (up to `0x96000` bytes per batch) and streams unmodified 1 KB chunks over UART1 (`0x1c` for `SW`, `0x2c` for `TU`), each prefixed with `[chunk_index (u16), total_chunks (u16)]`, performing no payload validation of its own. Because `command: 6` returns `fw_url: ""` for `Formal` and `Tudan` on live units, `SW`/`TU` binaries were not available from the cloud endpoint. **[OBS][FW]**
 
 ### The connection is TLS regardless of the port (no downgrade)
 
@@ -521,7 +525,7 @@ Decompilation of `AeroGarden_KFW-V0.47.bin` (`FUN_08044ef0`, `FUN_080471b4`, `FU
 | `0x3d` | Wi-Fi → MCU | Farm trellis motor jog (`command: 4` or LAN port `8080`) |
 | `0x41` | Wi-Fi → MCU | Wi-Fi subsystem reboot |
 
-Every NVDM key in `AeroGarden_KFW` (`STA/MacAddr`, `AP/MacAddr`, `STA/WIFI_SSID`, `STA/WIFI_KEY`, `AP/Wifi_Mode_AP`, `common/syslog_filters`) stores only Wi-Fi/MAC/logging config — no cloud hostname or CA certificate key exists in NVDM. Physical UART debug console (`minicliEntry`) exposes engineering commands (`mac_rw`, `wlan_get_rssi`, `soft_firmware`, `light_switch`, `pump_switch`, `send_ws_queue_test1`). **[FW]**
+Every NVDM key in `AeroGarden_KFW` (`STA/MacAddr`, `AP/MacAddr`, `STA/WIFI_SSID`, `STA/WIFI_KEY`, `AP/Wifi_Mode_AP`, `common/syslog_filters`) stores only Wi-Fi/MAC/logging config — no cloud hostname or CA certificate key exists in NVDM. Physical UART debug console (`minicliEntry`) exposes engineering commands (`mac_rw`, `wlan_get_rssi`, `soft_firmware`, `light_switch`, `pump_switch`, `send_ws_queue_test1`). Decompilation of `pump_switch` (`FUN_08047fec`) confirms it is **not** a hidden direct pump on/off command: it emits a standard UART `0x13` frame with the `pumpCycle` change bit (`0x04`), setting `pumpCycle` to `00010000` (`ON`) or `00000001` (`OFF`). **[FW]**
 
 ### Observed unit
 
